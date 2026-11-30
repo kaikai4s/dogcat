@@ -1,6 +1,6 @@
 const crypto = require('crypto')
 const { readOptionalDocument, readDocuments } = require('../utils/documentPages')
-const { serviceVisit, checkinMatchesVisit, assertServiceVisit } = require('../utils/checkinVisit')
+const { serviceVisit, checkinMatchesVisit, assertServiceVisit, matchesHistoricalSession } = require('../utils/checkinVisit')
 
 module.exports = function createHandler(context) {
   const {
@@ -367,8 +367,9 @@ module.exports = function createHandler(context) {
       })
     }
     if (action === 'listOrderCheckins') {
-      const { user, order } = await getOrderForAccess(openid, data.orderId)
-      const logs = await readScopedDocuments('checkin_logs', { orderId: data.orderId }, 'recordedAt', 'asc')
+      const { user, order } = await getOrderForAccess(openid, data.orderId, { allowHistorical: true })
+      const allLogs = await readScopedDocuments('checkin_logs', { orderId: data.orderId }, 'recordedAt', 'asc')
+      const logs = order.historicalStaffView ? allLogs.filter(item => matchesHistoricalSession(item, order, openid)) : allLogs
       const canEdit = user.roles.includes('staff') && (order.staffOpenid === openid || order.staffUserId === user._id) && order.status === ORDER_STATUS.IN_SERVICE
       return logs.filter(isActiveCheckin).map(item => ({ ...item,
         canDelete: canEdit && item.eventType !== 'sanitization' && checkinMatchesVisit(item, order) }))

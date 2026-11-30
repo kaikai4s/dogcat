@@ -59,6 +59,19 @@ test('admin completion persists all visit completion states and preserves earlie
   assert.equal(f.db.state.orders[0].lastCompletedSessionIndex, 2)
 })
 
+test('admin completion preserves cancelled relay sessions without crediting them', async () => {
+  const f = fixture({ sessionSettlementVersion: 1, amount: 100, serviceSessions: [
+    { index: 1, startTime: '2026-11-10 00:00', endTime: '2026-11-10 01:00', status: 'in_service', staffOpenid: 'staff', settlementPayAmount: 50, commissionRate: 0.7 },
+    { index: 2, startTime: '2026-11-11 00:00', endTime: '2026-11-11 01:00', status: 'cancelled', staffOpenid: 'staff', settlementPayAmount: 50, commissionRate: 0.7 }
+  ] })
+  await f.complete({ deductAmount: 0 })
+  assert.deepEqual(f.db.state.orders[0].serviceSessions.map(session => session.status), ['completed', 'cancelled'])
+  assert.equal(f.db.state.orders[0].lastCompletedSessionIndex, 1)
+  assert.equal(f.db.state.staff_earnings.length, 1)
+  assert.equal(f.db.state.staff_earnings[0].sessionIndex, 1)
+  assert.equal(f.db.state.staff_earnings[0].amount, 35)
+})
+
 test('admin completion applies earlier refunds before reporting the actual earning', async () => {
   const f = fixture({ refundedAmount: 40, refundAmount: 40, refundStatus: 'partially_refunded' })
   const result = await f.complete()

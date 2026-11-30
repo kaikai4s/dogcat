@@ -11,10 +11,70 @@ function setup(initial = {}) {
   const retries = optimistic(db)
   const service = createService({
     db, now: () => time, parseDateValue: value => new Date(value),
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db, crypto: require('node:crypto'), now: () => time }),
     getSystemSettings: async () => ({ settlement: { staffCommissionRate: 0.7, settlementDelayDays: 0 } })
   })
   return { db, retries, ...service }
 }
+
+test('certified fulfillment subsidy is included once and audited without double-counting cash', async () => {
+  const subsidized = { ...order, paymentStatus: 'paid', staffSettlementPayAmount: 140, staffPriceSubsidyAmount: 40 }
+  const { db, ensureStaffEarning, buildOrderProfitSummary } = setup({ orders: [subsidized] })
+  assert.equal(buildOrderProfitSummary(subsidized).staffReward, 98)
+  const earning = await ensureStaffEarning(subsidized)
+  await ensureStaffEarning(subsidized)
+  assert.equal(earning.amount, 98)
+  assert.equal(earning.platformSubsidyAmount, 28)
+  assert.equal(earning.grossAmount, 100)
+  const audit = db.state.finance_logs.filter(row => row.action === 'staff_price_subsidy')
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].detail.subsidyAmount, 28)
+  assert.equal(db.state.finance_logs.reduce((sum, row) => sum + row.amountDelta, 0), 98)
+})
+
+test('relay profit includes all workers and keeps unrecovered payments as costs', () => {
+  const { buildOrderProfitSummary } = setup()
+  const relay = { ...order, status: 'completed', paymentStatus: 'paid', payAmount: 200, sessionSettlementVersion: 1 }
+  const rows = [
+    { sessionIndex: 1, amount: 60, commissionRate: 0.6, status: 'withdrawn', overpaidDebtAmount: 40, overpaidDebtRepaidAmount: 20 },
+    { sessionIndex: 2, amount: 16, commissionRate: 0.8, status: 'available', redeemedAmount: 10, debtOffsetAmount: 4 }
+  ]
+  const summary = buildOrderProfitSummary(relay, rows)
+  assert.equal(summary.staffReward, 70)
+  assert.equal(summary.platformProfit, 130)
+  assert.equal(summary.commissionRateText, '按各场次冻结标准结算')
+})
+
+test('manual relay deduction is allocated once to the current worker without changing prior staff earnings', async () => {
+  const relay = { ...order, staffOpenid: 'new', amount: 300, payAmount: 300, sessionSettlementVersion: 1,
+    completionType: 'admin_manual', adminManualDeductEarning: 30,
+    serviceSessions: [
+      { index: 1, status: 'completed', staffOpenid: 'old', settlementPayAmount: 100, commissionRate: 0.6 },
+      { index: 2, status: 'completed', staffOpenid: 'new', settlementPayAmount: 100, commissionRate: 0.8 },
+      { index: 3, status: 'completed', staffOpenid: 'new', settlementPayAmount: 100, commissionRate: 0.8 }
+    ] }
+  const previous = { _id: 'earning_order_order_session_1', orderId: 'order', sessionIndex: 1, staffOpenid: 'old', amount: 60, deductAmount: 0, status: 'withdrawn' }
+  const { db, ensureStaffEarning } = setup({ orders: [relay], staff_earnings: [previous] })
+  const result = await ensureStaffEarning(relay)
+  assert.equal(result.amount, 190)
+  assert.equal(result.deductAmount, 30)
+  assert.deepEqual(db.state.staff_earnings.find(row => row.sessionIndex === 1), previous)
+  assert.deepEqual(db.state.staff_earnings.filter(row => row.staffOpenid === 'new').map(row => row.amount), [65, 65])
+  assert.equal((await ensureStaffEarning(relay)).amount, 190)
+  const other = setup({ orders: [relay], staff_earnings: [previous] })
+  await assert.rejects(other.ensureStaffEarning({ ...relay, adminManualDeductEarning: 161 }), /尚未结算场次收益/)
+  assert.equal(other.db.state.staff_earnings.length, 1)
+})
+
+test('global earnings refresh offsets newly available real earnings before exposing balances', async () => {
+  const { db, refreshStaffEarnings } = setup({ staff_earnings: [
+    { _id: 'debt', staffOpenid: 'staff', status: 'withdrawn', amount: 20, overpaidDebtAmount: 8 },
+    { _id: 'new', staffOpenid: 'staff', status: 'pending', amount: 10, availableAt: '2026-09-01' }
+  ] })
+  await refreshStaffEarnings()
+  assert.equal(db.state.staff_earnings.find(row => row._id === 'new').amount, 2)
+  assert.equal(db.state.staff_earnings.find(row => row._id === 'debt').overpaidDebtAmount, 0)
+})
 
 test('overlapping completions use document-only transactions and create one earning and ledger entry', async () => {
   const { db, retries, ensureStaffEarning } = setup()

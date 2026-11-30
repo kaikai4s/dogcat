@@ -548,6 +548,11 @@ Page({
     this.setData({ cancelling: true })
     callFunction('order', 'getCancelQuote', { orderId: this.data.id })
       .then((quote) => {
+        if (quote.needsNegotiation) {
+          this.setData({ cancelling: false })
+          wx.showModal({ title: '需平台协商', content: '指定订单距下次服务不足24小时，请联系客服或通过投诉/售后申请平台介入。', showCancel: false })
+          return
+        }
         if (!quote.canCancel) {
           this.setData({ cancelling: false })
           wx.showToast({ title: quote.ruleText, icon: 'none' })

@@ -165,6 +165,7 @@ module.exports = function createService(context) {
       const existing = await readRequest(transaction, id)
       if (existing) return validateInternalRequest({ ...existing, _id: id })
       if (!internal.adminSettlementId && await readManualRedemption(transaction, settings)) throw new Error('当前收益由平台登记兑换，已关闭自主提现')
+      await context.assertStaffDebtCleared(transaction, openid)
       if (!selected.length) throw new Error('暂无可提现收益')
       if (selected.length > maxEarnings) throw new Error('单次提现最多包含50笔收益，请减少提现金额后分批申请')
       if (payoutChannel === 'wechat_wallet') {

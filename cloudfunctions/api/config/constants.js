@@ -4,7 +4,7 @@ const collections = [
   'track_logs', 'checkin_logs', 'unlock_code_logs', 'order_incidents', 'incident_comments', 'incident_actions', 'admin_operation_logs', 'service_prices', 'service_checkin_rules', 'staff_identity_verifications',
   'sitter_favorites', 'service_reviews', 'user_addresses', 'order_timeline', 'platform_configs',
   'coupon_templates', 'user_coupons', 'payment_events', 'refunds', 'finance_logs',
-  'staff_earnings', 'withdraw_requests', 'staff_schedule_exceptions',
+  'staff_earnings', 'withdraw_requests', 'staff_schedule_exceptions', 'staff_financial_locks',
   'subscription_consents', 'subscription_logs', 'subscription_balances', 'subscription_balance_events', 'home_security_notifications',
   'order_message_threads', 'order_messages', 'order_staff_message_threads', 'order_staff_messages', 'order_session_messages', 'risk_bypass_logs',
   'member_levels', 'point_logs', 'lottery_activities', 'lottery_records',

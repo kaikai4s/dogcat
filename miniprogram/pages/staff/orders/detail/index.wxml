@@ -6,8 +6,8 @@
       <view class="hero-badge">{{order.isGroupBuy ? '🏡 同小区拼单包' : '任务名片'}}</view>
       <view class="status-chip">{{order.statusText}}</view>
     </view>
-    <view class="hero-title">{{order.isGroupBuy ? '同小区顺路拼单（共' + (order.householdCount || 2) + '户）' : order.petName + ' 的服务任务'}}</view>
-    <view class="hero-desc">{{order.isGroupBuy ? '本任务为同小区顺路拼单任务包，包含该小区多家住户，接单后可在履约台中分户进行打卡。' : '核对服务地址、时间与宠物注意事项后进入履约流程。'}}</view>
+    <view class="hero-title">{{order.historicalStaffView ? '本人已完成场次' : (order.isGroupBuy ? '同小区顺路拼单（共' + (order.householdCount || 2) + '户）' : order.petName + ' 的服务任务')}}</view>
+    <view class="hero-desc">{{order.historicalStaffView ? order.reassignNotice : (order.isGroupBuy ? '本任务为同小区顺路拼单任务包，包含该小区多家住户，接单后可在履约台中分户进行打卡。' : '核对服务地址、时间与宠物注意事项后进入履约流程。')}}</view>
     <view class="hero-desc">性别要求：{{order.staffGenderRequirement === 'male' ? '男性宠托师' : (order.staffGenderRequirement === 'female' ? '女性宠托师' : '不限')}}</view>
   </view>
 
@@ -89,7 +89,7 @@
     </view>
   </view>
 
-  <view class="card client-card">
+  <view class="card client-card" wx:if="{{!order.historicalStaffView}}">
     <view class="card-subtitle">
       <text class="remix-icon ri-user-heart-line sub-icon"></text>
       <text>{{order.groupBuyBundle ? '当前订单住户信息' : '宠物主信息'}}</text>
@@ -110,7 +110,7 @@
     </view>
   </view>
 
-  <view class="card order-message-entry interactive" bindtap="openOrderMessages">
+  <view class="card order-message-entry interactive" wx:if="{{!order.historicalStaffView}}" bindtap="openOrderMessages">
     <view class="entry-left">
       <view class="entry-icon remix-icon ri-chat-3-fill"></view>
       <view class="entry-texts">
@@ -129,22 +129,22 @@
     <view class="info-row"><view class="label">订单号</view><view class="value">{{order.orderNo}}</view></view>
     <view class="info-row"><view class="label">服务项目</view><view class="value">{{order.serviceSummary || (order.serviceType === 'walk' ? '上门遛狗' : '上门喂养')}}</view></view>
     <view class="info-row" wx:if="{{order.clientNote}}"><view class="label">客户服务备注</view><view class="value">{{order.clientNote}}</view></view>
-    <view class="info-row"><view class="label">服务地址</view><view class="value">{{order.serviceAddress}}</view></view>
+    <view class="info-row" wx:if="{{!order.historicalStaffView}}"><view class="label">服务地址</view><view class="value">{{order.serviceAddress}}</view></view>
     <view class="info-row" wx:if="{{order.addressDetail}}"><view class="label">详细地址</view><view class="value">{{order.addressDetail}}</view></view>
     <view class="info-row" wx:if="{{order.doorplate}}"><view class="label">门牌说明</view><view class="value">{{order.doorplate}}</view></view>
-    <view class="info-row"><view class="label">预约时间</view><view class="value">{{beijingTime.format(order.startTime)}} - {{beijingTime.format(order.endTime)}}</view></view>
+    <view class="info-row" wx:if="{{!order.historicalStaffView}}"><view class="label">预约时间</view><view class="value">{{beijingTime.format(order.startTime)}} - {{beijingTime.format(order.endTime)}}</view></view>
     <view wx:if="{{order.petServiceDurations && order.petServiceDurations.length}}" class="session-list">
       <view class="session-label">每日履约任务{{order.sessionCount > 1 ? '（每天相同）' : ''}}</view>
       <view class="session-item" wx:for="{{order.petServiceDurations}}" wx:key="index">{{index + 1}}. {{item.petName}}｜{{item.serviceLabel}}｜{{item.durationMinutes}}分钟</view>
     </view>
     <view class="info-row" wx:if="{{order.durationMinutes}}"><view class="label">{{order.petServiceDurations.length ? '每日合计' : '每次时长'}}</view><view class="value">{{order.durationMinutes}}分钟{{order.sessionCount > 1 ? ' × ' + order.sessionCount + '次' : ''}}</view></view>
-    <view wx:if="{{order.serviceSessions.length > 1}}" class="session-list">
+    <view wx:if="{{order.serviceSessions.length > 1 || order.historicalStaffView}}" class="session-list">
       <view class="session-label">每日服务安排</view>
       <view class="session-item" wx:for="{{order.serviceSessions}}" wx:key="index">第{{item.index}}天 · {{item.date}} · {{beijingTime.format(item.startTime)}} 至 {{beijingTime.format(item.endTime)}}</view>
     </view>
   </view>
 
-  <view class="card service-card" wx:if="{{order.status === 'in_service' || order.status === 'completed'}}">
+  <view class="card service-card" wx:if="{{order.historicalStaffView || order.status === 'in_service' || order.status === 'day_completed' || order.status === 'completed'}}">
     <view class="card-subtitle">
       <text class="remix-icon ri-shield-check-line sub-icon"></text>
       <text>履约证据与报告</text>
@@ -158,7 +158,7 @@
       <button class="ghost-btn" bindtap="tracking">
         <text class="remix-icon ri-map-pin-line"></text>查看服务轨迹
       </button>
-      <button class="ghost-btn" wx:if="{{order.status === 'completed'}}" bindtap="report">
+      <button class="ghost-btn" wx:if="{{order.historicalStaffView || order.status === 'completed'}}" bindtap="report">
         <text class="remix-icon ri-file-text-line"></text>查看服务报告
       </button>
     </view>
@@ -210,7 +210,7 @@
     </view>
   </view>
 
-  <view class="bottom-fixed-actions">
+  <view class="bottom-fixed-actions" wx:if="{{!order.historicalStaffView}}">
     <button class="ghost-btn nav-action-btn" bindtap="openNavigation">
       <text class="remix-icon ri-map-pin-line"></text>{{order.locationIsApproximate ? '区域导航' : '导航'}}
     </button>

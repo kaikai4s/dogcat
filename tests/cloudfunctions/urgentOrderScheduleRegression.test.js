@@ -54,14 +54,27 @@ test('urgent rescheduling cannot move the first visit past a later pending visit
   assert.deepEqual(f.db.state.orders[0],before)
 })
 
-test('urgent rescheduling cannot clear the worker of a partially fulfilled multi-day order', async()=>{
+test('urgent rescheduling releases only remaining visits and settles completed ownership', async()=>{
   const f=fixture({status:'day_completed',staffOpenid:'staff',lastCompletedSessionIndex:1})
   f.db.state.orders[0].serviceSessions[0].status='completed'
   const before=structuredClone(f.db.state.orders[0])
   const result=await f.republish()
-  assert.equal(result.ok,false)
-  assert.match(result.message,/场次.*完成|已经履约|已履约/)
-  assert.deepEqual(f.db.state.orders[0],before)
+  assert.equal(result.ok,true,result.message)
+  const order=f.db.state.orders[0]
+  assert.equal(order.status,'paid')
+  assert.equal(order.staffOpenid,'')
+  assert.equal(order.sessionSettlementVersion,1)
+  assert.equal(order.serviceSessions[0].status,'completed')
+  assert.equal(order.serviceSessions[0].staffOpenid,'staff')
+  assert.equal(order.serviceSessions[0].startTime,before.serviceSessions[0].startTime)
+  assert.equal(order.serviceSessions[1].staffOpenid,'')
+  assert.equal(order.serviceSessions[1].startTime,'2099-09-02 08:00')
+  assert.equal(order.serviceSessions[2].startTime,before.serviceSessions[2].startTime)
+  assert.equal(order.payAmount,340)
+  assert.equal(f.db.state.staff_earnings.length,1)
+  assert.equal(f.db.state.staff_earnings[0].sessionIndex,1)
+  assert.equal(f.db.state.staff_earnings[0].staffOpenid,'staff')
+  assert.equal(f.db.state.staff_earnings[0].amount,98)
 })
 
 test('one household cannot be rescheduled out of an assigned group through the single-order urgent action', async()=>{

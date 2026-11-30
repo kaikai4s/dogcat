@@ -69,8 +69,9 @@ module.exports = function createService(context) {
         if (order.paymentNo && order.paymentNo !== paymentNo) throw new Error('重复付款单号不一致，请核对')
         return { order, changed: false, orderType: resolved.orderType }
       }
-      if (order.status !== 'pending_pay' || order.paymentStatus === 'closed') throw new Error('订单状态不可支付')
-      if (order.groupBuyId && order.groupBuyStatus === 'cancelled') throw new Error('拼单已取消，不可支付')
+      const lateCancelledPayment = order.status === 'cancelled' && order.paymentStatus === 'closed' && payload.channel === 'wechat' && !!payload.wxTransactionId
+      if (!lateCancelledPayment && (order.status !== 'pending_pay' || order.paymentStatus === 'closed')) throw new Error('订单状态不可支付')
+      if (!lateCancelledPayment && order.groupBuyId && order.groupBuyStatus === 'cancelled') throw new Error('拼单已取消，不可支付')
       const candidates = (await db.collection('payments').where({ orderId, paymentNo }).limit(2).get()).data || []
       const paymentId = key('payment', `${resolved.collectionName}:${orderId}`)
       let payment = await optional(tx, 'payments', paymentId)
@@ -80,11 +81,26 @@ module.exports = function createService(context) {
       }
       if (!payment) throw new Error('支付单不存在')
       if (payment.status === 'success') return { order, changed: false, orderType: resolved.orderType }
-      if (payment.status !== 'pending') throw new Error('支付单状态不可结算')
+      if (payment.status !== 'pending' && !(lateCancelledPayment && payment.status === 'closed')) throw new Error('支付单状态不可结算')
       if (payment.paymentNo !== paymentNo) throw new Error('支付单号不匹配')
       if (payment.wxTransactionId && payload.wxTransactionId && payment.wxTransactionId !== payload.wxTransactionId) throw new Error('微信交易号不一致')
       if (amountYuanToFen(payment.amount) !== amountYuanToFen(order.payAmount)) throw new Error('支付记录或金额不一致')
       const time = now()
+      if (lateCancelledPayment) {
+        const patch = { paymentStatus: 'paid', paymentChannel: 'wechat', isMockPayment: false,
+          wxTransactionId: payload.wxTransactionId, paidAt: time, lateCancelledPayment: true,
+          oversoldRefundRequired: true, oversoldRefundFailed: true,
+          refundReason: '订单取消后支付到账，自动原路退回', updatedAt: time }
+        await tx.collection(resolved.collectionName).doc(orderId).update({ data: patch })
+        await tx.collection('payments').doc(payment._id).update({ data: { status: 'success', channel: 'wechat',
+          wxTransactionId: payload.wxTransactionId, rawCallback: payload.rawCallback || {}, paidAt: time, updatedAt: time } })
+        await tx.collection('finance_logs').doc(key('paid', `${resolved.collectionName}:${orderId}`)).set({ data: {
+          action: 'cancelled_order_late_payment', targetType: resolved.orderType === 'mall' ? 'mall_order' : 'order',
+          targetId: orderId, orderId, amountDelta: Number(order.payAmount), detail: { paymentNo }, createdAt: time
+        } })
+        return { order: { ...order, ...patch }, changed: true, orderType: resolved.orderType,
+          collectionName: resolved.collectionName, oversoldRefundRequired: true, shortageReason: '订单取消后支付到账，自动原路退回' }
+      }
       const coupon = order.couponId ? await optional(tx, 'user_coupons', order.couponId) : null
       if (order.couponId && (!coupon || coupon.openid !== order.clientOpenid || coupon.status !== 'locked' || coupon.lockedOrderId !== orderId)) throw new Error('优惠券状态异常')
       const products = new Map()
@@ -264,6 +280,7 @@ module.exports = function createService(context) {
         }
       }
     }
+    if (result.order.lateCancelledPayment) return result
     if (result.changed && result.orderType === 'mall') {
       try { await context.notifyMallPaidAdmins(result.order, result.mallAdminRecipients) }
       catch (error) { console.error('[mall-admin-notification]', { orderId, message: error.message }) }

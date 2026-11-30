@@ -1,4 +1,5 @@
 const { clockHours } = require('../utils/time')
+const { freezeSessionStaff } = require('../utils/orderSessionSettlement')
 const { assertStaffGenderMatches } = require('../utils/staffGender')
 const { readDocuments, documentPages, readOptionalDocument } = require('../utils/documentPages')
 const { isParticipatingGroupOrder } = require('../utils/groupBuyMembership')
@@ -18,6 +19,11 @@ module.exports = function createService(context) {
     const m = String(val || '').match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/)
     return m ? { hour: Number(m[4]), minute: Number(m[5]) } : null
   }
+  function enrichedPets(order) {
+    return Array.isArray(order.petSnapshots) && order.petSnapshots.length ? order.petSnapshots
+      : order.petSnapshot ? [order.petSnapshot] : []
+  }
+
   function assignmentTerms(order) {
     return JSON.stringify([
       getOrderTimeRanges(order), order.publishMode, order.requestedStaffOpenid, order.staffGenderRequirement,
@@ -85,6 +91,16 @@ module.exports = function createService(context) {
     return enriched
   }
 
+  async function settleCompletedSessionsBeforeReassignment(transaction, order) {
+    if (order.groupBuyId || order.activeSessionIndex || (order.serviceSessions || []).some(session => session.status === 'in_service')) throw new Error('进行中场次或拼单不可拆开改派')
+    const existing = await readDocuments(transaction, db.command, 'staff_earnings', { orderId: order._id })
+    if (existing.some(row => !row.sessionIndex)) throw new Error('已有整单收益，请先核对后再改派剩余场次')
+    const rate = (await context.calculateStaffEarningForOrder(order)).commissionRate
+    const sessions = freezeSessionStaff({ ...order, staffCommissionRate: rate })
+    await context.ensureStaffEarning({ ...order, sessionSettlementVersion: 1, serviceSessions: sessions }, now(), { transaction })
+    return sessions
+  }
+
   async function assignOrderAtomically(orderId, expectedOrder, patch, options = {}) {
     const assignedOrder = await db.runTransaction(async transaction => {
       // All assignment paths write the same user document, preventing cross-order write skew.
@@ -94,7 +110,11 @@ module.exports = function createService(context) {
       const ability = validateStaffTakeOrderAbility(profile, options.depositConfig)
       if (!ability.can) throw new Error(ability.message || '宠托师当前不可接单')
       const order = (await transaction.collection('orders').doc(orderId).get().catch(() => ({ data: null }))).data
-      if (!order || order.status !== 'paid' || order.staffOpenid || order.adminDeletedAt) throw new Error('订单已被分配或状态不可接单')
+      const remainingAssignment = options.admin && order?.status === 'day_completed' &&
+        !order.groupBuyId && !order.activeSessionIndex && (order.serviceSessions || []).some(session => session.status === 'pending') &&
+        !(order.serviceSessions || []).some(session => session.status === 'in_service')
+      if (!order || (!remainingAssignment && (order.status !== 'paid' || order.staffOpenid)) || order.adminDeletedAt) throw new Error('订单已被分配或状态不可接单')
+      if (order.staffOpenid !== expectedOrder.staffOpenid || order.status !== expectedOrder.status) throw new Error('订单归属已变化，请刷新后重试')
       if (order.paymentStatus !== 'paid') throw new Error('订单支付或退款状态不可接单，请等待支付退款结果')
       if (assignmentTerms(order) !== assignmentTerms(expectedOrder)) throw new Error('订单预约信息已变化，请刷新后重新接单')
       let bundle = [order]
@@ -119,22 +139,22 @@ module.exports = function createService(context) {
       }
       if (options.enforceAcceptLimits) await assertStaffAssignmentLimits(transaction, patch.staffOpenid, bundle, options.dispatchConfig || {})
       for (const member of bundle) {
-        if (member.status !== 'paid' || member.staffOpenid) throw new Error('拼单中有订单已被分配或状态不可接单')
+        if (!remainingAssignment && (member.status !== 'paid' || member.staffOpenid)) throw new Error('拼单中有订单已被分配或状态不可接单')
         if (member.paymentStatus !== 'paid') throw new Error('订单支付或退款状态不可接单，请等待支付退款结果')
         assertStaffGenderMatches(member, profile)
         const enrichedMember = await assertVaccinesStillAllowed(profile, member)
         if (options.enforceAcceptLimits && !options.admin && enrichedMember && enrichedMember.hasLargeDog && !options.riskConfirmed) {
           throw new Error('该订单包含大型犬（≥25kg），请先阅读并确认大型犬安全履约须知')
         }
-        const start = toTimeValue(member.startTime || member.serviceSessions?.[0]?.startTime)
+        const nextSession = (member.serviceSessions || []).find(session => !['completed', 'cancelled'].includes(session.status))
+        const start = toTimeValue(nextSession?.startTime || member.startTime)
         if (start > 0 && start <= now().getTime()) throw new Error('订单服务时间已过，无法接单')
         if ((member.groupBuyId || member.source === 'community_groupbuy') && start > 0 && start - 2 * 3600000 <= now().getTime()) throw new Error('拼单已到服务开始前2小时截止时间，无法接单')
         if (!options.admin && member.requestedStaffOpenid && member.requestedStaffOpenid !== patch.staffOpenid) throw new Error('该订单指定了其他宠托师')
         await assertNoConflict(transaction, patch.staffOpenid, member, member._id)
         if (options.enforceAcceptLimits && !options.admin) {
-          const lat = Number(member.serviceLatitude || member.addressLatitude), lng = Number(member.serviceLongitude || member.addressLongitude)
-          if (!context.hasCoordinate(patch.acceptLocationLatitude, patch.acceptLocationLongitude) || !context.hasCoordinate(lat, lng)) throw new Error('缺少有效的实时位置或订单定位，无法接单')
-          if (context.calcDistanceKm(patch.acceptLocationLatitude, patch.acceptLocationLongitude, lat, lng) > Number(profile.serviceRadiusKm || 5)) throw new Error('订单超出当前服务范围，无法接单')
+          const risk = await context.checkAcceptOrderRisk(profile, enrichedMember)
+          if (risk.requiresConfirmation && !options.riskConfirmed) throw new Error('请先阅读并确认超出接单设置的履约责任')
         }
         for (const range of getOrderTimeRanges(member)) {
           try { await validateStaffScheduleOnly(profile, range.startTime, range.endTime) }
@@ -144,7 +164,48 @@ module.exports = function createService(context) {
       await transaction.collection('users').doc(patch.staffUserId).update({ data: { staffAssignmentRevision: crypto.randomBytes(16).toString('hex') } })
       const assignedMembers = []
       for (const member of bundle) {
-        const assignmentPatch = { ...patch, assignmentNoticeRevision: Number(member.assignmentNoticeRevision || 0) + 1 }
+        const assignmentPatch = { ...patch, staffSettlementPayAmount: Number(member.payAmount || 0), staffPriceSubsidyAmount: 0,
+          assignmentNoticeRevision: Number(member.assignmentNoticeRevision || 0) + 1 }
+        if (options.admin && member.requestedStaffOpenid && member.requestedStaffOpenid !== patch.staffOpenid) {
+          Object.assign(assignmentPatch, { publishMode: 'open', requestedStaffOpenid: '', requestedStaffUserId: '',
+            requestedStaffProfileId: '', requestedStaffName: '', requestedStaffSnapshot: null })
+        }
+        if (member.priceSnapshot?.staffPriceLevel === 'intern' && profile.staffLevel !== 'intern') {
+          let certifiedAmount = member.priceSnapshot.certifiedAmount
+          if (certifiedAmount == null) {
+            const pets = enrichedPets(member)
+            if (!pets.length) throw new Error('历史实习价订单缺少宠物快照，请先核对认证标准价格')
+            const certified = await context.calcOrderPricing({ ...member, endDate: member.serviceEndDate,
+              couponId: '', autoApplyCoupon: false }, pets, { staffPriceLevel: 'certified' })
+            certifiedAmount = certified.amount
+          }
+          const settlementBase = Math.max(0, Math.round((Number(certifiedAmount) - Number(member.discountAmount || 0)) * 100)) / 100
+          assignmentPatch.staffSettlementPayAmount = Number(member.payAmount || 0) > 0 ? Math.max(Number(member.payAmount), settlementBase) : 0
+          assignmentPatch.priceSnapshot = { ...member.priceSnapshot, certifiedAmount }
+          assignmentPatch.staffPriceSubsidyAmount = Math.max(0, Math.round((assignmentPatch.staffSettlementPayAmount - Number(member.payAmount || 0)) * 100)) / 100
+        }
+        if (remainingAssignment || member.sessionSettlementVersion === 1) {
+          const frozen = remainingAssignment ? await settleCompletedSessionsBeforeReassignment(transaction, member) : member.serviceSessions
+          const next = frozen.find(session => !['completed', 'cancelled'].includes(session.status))
+          const { commissionRate } = await context.calculateStaffEarningForOrder({
+            ...member, ...assignmentPatch, staffCommissionRate: null
+          })
+          assignmentPatch.staffCommissionRate = commissionRate
+          const cleared = frozen.map(session => {
+            if (['completed', 'cancelled'].includes(session.status)) return session
+            const { commissionRate: oldRate, settlementPayAmount, urgentStaffReward, ...pending } = session
+            return { ...pending, staffOpenid: '', staffUserId: '', staffProfileId: '', staffName: '', startedAt: '', finishedAt: '' }
+          })
+          Object.assign(assignmentPatch, { sessionSettlementVersion: 1,
+            serviceSessions: freezeSessionStaff({ ...member, ...assignmentPatch }, cleared),
+            startTime: next.startTime, originalStartTime: member.originalStartTime || member.startTime,
+            activeSessionIndex: 0, activeSessionDate: '', currentSessionStartedAt: '',
+            travelDeparted: false, travelDepartedAt: null, travelLocation: null, travelEtaMinutes: 0,
+            trackBackfillUntil: null, radarProximityNotified: false, acceptLocationLatitude: null, acceptLocationLongitude: null,
+            acceptDistanceKm: null, isStartOverdue: false, isFinishOverdue: false,
+            requestedStaffOpenid: '', requestedStaffUserId: '', requestedStaffProfileId: '', requestedStaffName: '', requestedStaffSnapshot: null,
+            publishMode: 'open' })
+        }
         await transaction.collection('orders').doc(member._id).update({ data: assignmentPatch })
         const assigned = { ...member, ...assignmentPatch }
         if (options.admin && assigned.assignmentSource !== 'direct_auto_accept') await enqueueOrderNotification(transaction, member.clientOpenid, 'orderAssigned', assigned, { statusText: '已派单' })
@@ -167,6 +228,29 @@ module.exports = function createService(context) {
       if (!order || order.status !== expectedOrder.status || order.staffOpenid !== expectedOrder.staffOpenid || assignmentTerms(order) !== assignmentTerms(expectedOrder)) {
         throw new Error('订单状态已变化，请刷新后重试')
       }
+      if (patch.status === 'paid' && (order.staffOpenid || order.requestedStaffOpenid)) {
+        if (order.startedAt || Number(order.lastCompletedSessionIndex || 0) > 0 ||
+            (order.serviceSessions || []).some(session => ['completed', 'in_service'].includes(session.status))) {
+          throw new Error('订单存在已履约场次，不允许修改状态，请使用剩余场次改派流程')
+        }
+        if (order.groupBuyId) throw new Error('拼单需要整团调整，不能单笔释放归属')
+        patch = { ...patch, publishMode: 'open', staffOpenid: '', staffUserId: '', staffProfileId: '',
+          staffName: '', staffPhone: '', assignedAt: null, assignmentSource: '',
+          requestedStaffOpenid: '', requestedStaffUserId: '', requestedStaffProfileId: '', requestedStaffName: '', requestedStaffSnapshot: null,
+          acceptLocationLatitude: null, acceptLocationLongitude: null, acceptDistanceKm: null,
+          travelDeparted: false, travelDepartedAt: null, travelLocation: null, travelEtaMinutes: 0,
+          radarProximityNotified: false, acceptRiskConfirmedAt: null, acceptRiskWarnings: [],
+          activeSessionIndex: 0, activeSessionDate: '', currentSessionStartedAt: '', trackBackfillUntil: null,
+          serviceSessions: (order.serviceSessions || []).map(session => {
+            const { staffOpenid, staffUserId, staffProfileId, staffName, commissionRate, settlementPayAmount, urgentStaffReward, ...pending } = session
+            return pending
+          }),
+          assignmentNoticeRevision: Number(order.assignmentNoticeRevision || 0) + 1,
+          assignmentReleaseHistory: [...(order.assignmentReleaseHistory || []), {
+            staffOpenid: order.staffOpenid || '', staffProfileId: order.staffProfileId || '',
+            releasedAt: now(), reason: patch.adminManualStatusRemark || '平台重新派单'
+          }] }
+      }
       const updated = { ...order, ...patch }
       // 服务开始后禁止重新指派宠托师或手动回退履约状态；
       // 仅允许正常向前流转至完结状态（completed / 拼单待统一结算）或已到账退款态（refunded）。
@@ -183,7 +267,7 @@ module.exports = function createService(context) {
       if (serviceStartedStatuses.includes(order.status) && (assignmentChanged || (updated.status !== order.status && !allowedStartedForwardTarget))) {
         throw new Error('订单已开始履约，不允许修改状态或重新指派宠托师')
       }
-      if (['assigned', 'on_the_way'].includes(order.status) && assignmentChanged && order.staffOpenid) {
+      if (['assigned', 'on_the_way'].includes(order.status) && assignmentChanged && order.staffOpenid && updated.status !== 'paid') {
         throw new Error('订单已指派，不允许直接修改宠托师归属，请使用受控改派流程')
       }
       if (['assigned', 'on_the_way', 'in_service', 'day_completed'].includes(updated.status) && !updated.staffOpenid) throw new Error('请先为订单分配宠托师')
@@ -191,6 +275,10 @@ module.exports = function createService(context) {
         if (!user) throw new Error('宠托师账号不存在')
         await lockStaff(transaction, user._id, updated.staffOpenid)
         await assertNoConflict(transaction, updated.staffOpenid, updated, orderId)
+        await transaction.collection('users').doc(user._id).update({ data: { staffAssignmentRevision: crypto.randomBytes(16).toString('hex') } })
+      }
+      if (assignmentChanged && !updated.staffOpenid && user) {
+        await transaction.collection('users').doc(user._id).get()
         await transaction.collection('users').doc(user._id).update({ data: { staffAssignmentRevision: crypto.randomBytes(16).toString('hex') } })
       }
       await transaction.collection('orders').doc(orderId).update({ data: patch })
@@ -374,5 +462,5 @@ module.exports = function createService(context) {
     return acceptedList
   }
 
-  return { assignOrderAtomically, updateOrderStatusWithScheduling, saveStaffScheduleException, autoAcceptDueDirectOrders }
+  return { assignOrderAtomically, settleCompletedSessionsBeforeReassignment, updateOrderStatusWithScheduling, saveStaffScheduleException, autoAcceptDueDirectOrders }
 }

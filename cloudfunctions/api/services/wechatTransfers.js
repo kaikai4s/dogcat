@@ -15,7 +15,8 @@ module.exports = function createService({
   enqueueSubscription,
   releaseFailedWithdrawal,
   now,
-  safeText
+  safeText,
+  assertStaffDebtCleared
 }) {
 
   function cents(value) {
@@ -57,6 +58,7 @@ module.exports = function createService({
         throw new Error('历史转账缺少原商户信息，请先人工核对原单')
       }
       if (!request.assetType || request.assetType === 'staff') {
+        if (!request.transferSubmittedAt) await assertStaffDebtCleared(tx, request.staffOpenid)
         for (const id of request.earningIds || []) {
           const earning = (await tx.collection('staff_earnings').doc(id).get()).data
           if (earning?.pendingRefundIds?.length) throw new Error('关联订单退款处理中，暂不可发起提现打款')

@@ -363,8 +363,7 @@ module.exports = function createService({
       })
     }
 
-    // 检查距离风险 - 这里是基于固定服务地址的距离，仅作为参考提示
-    // 实际的强制限制已在acceptOrder中使用实时位置验证
+    // 预约服务按固定服务地址评估距离，超范围由宠托师确认履约责任。
     const radiusKm = Math.max(Number(profile.serviceRadiusKm || 5), 1)
     let maxDistanceKm = null
     for (const target of targetOrders) {
@@ -378,7 +377,7 @@ module.exports = function createService({
       warnings.push({
         type: 'range',
         title: '订单地址距离你的固定服务地址较远',
-        detail: `订单距离你设置的固定服务地址约 ${formatDistance(maxDistanceKm)}，已超出 ${radiusKm}km 接单范围。接单以当前位置为准，请确认能按时到达。`,
+        detail: `订单距离你设置的固定服务地址约 ${formatDistance(maxDistanceKm)}，已超出 ${radiusKm}km 接单范围。请确认能够按预约时间到达并完成服务。`,
         distanceKm: maxDistanceKm,
         radiusKm
       })

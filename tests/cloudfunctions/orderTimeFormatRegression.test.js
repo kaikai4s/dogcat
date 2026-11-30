@@ -86,9 +86,13 @@ for (const TZ of ['UTC','Asia/Shanghai','America/Los_Angeles']) {
       const c = require('./cloudfunctions/api/services/orderAccess')({...time,now:()=>new Date('2026-11-11T05:00:00Z')})
       const order = {status:'assigned',publishMode:'direct',payAmount:100,startTime:'2026-11-11 20:00',assignedAt:'2026-11-11 10:00'}
       assert.equal(c.getCancelQuoteForOrder(order).refundAmount,80)
-      assert.equal(c.getCancelQuoteForOrder({...order,assignedAt:'2026-11-11 12:00'}).refundAmount,100)
-      assert.equal(c.getCancelQuoteForOrder({...order,assignedAt:'2026-11-11 11:00'}).refundAmount,100)
+      assert.equal(c.getCancelQuoteForOrder({...order,assignedAt:'2026-11-11 12:00'}).refundAmount,80)
+      assert.equal(c.getCancelQuoteForOrder({...order,assignedAt:'2026-11-11 11:00'}).needsNegotiation,true)
       assert.equal(c.getCancelQuoteForOrder({...order,assignedAt:'2026-11-11 14:00'}).refundAmount,80)
+      const future = {...order,startTime:'2026-11-12 14:00',assignedAt:'2026-11-11 12:00'}
+      assert.equal(c.getCancelQuoteForOrder(future).isFreeGracePeriod,true)
+      assert.equal(c.getCancelQuoteForOrder({...future,travelDeparted:true}).isFreeGracePeriod,undefined)
+      assert.equal(c.getCancelQuoteForOrder({...future,status:'on_the_way'}).isFreeGracePeriod,undefined)
     `],{cwd:path.resolve(__dirname,'../..'),env:{...process.env,TZ},stdio:'pipe'})
   })
 }

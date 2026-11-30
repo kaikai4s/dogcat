@@ -243,7 +243,7 @@ for (const withExistingEarning of [false, true]) {
 for (const variant of ['paid', 'expired', 'assigned', 'direct', 'multi']) {
   test(`cancellation quote is capped by the unrefunded payment balance (${variant})`, async () => {
     const order = { ...multi(), ...(variant === 'multi' ? {} : { status: variant === 'direct' ? 'assigned' : variant, serviceSessions: [] }),
-      ...(variant === 'direct' ? { publishMode: 'direct', assignedAt: iso(-1) } : {}) }
+      ...(variant === 'direct' ? { publishMode: 'direct', assignedAt: iso(-1), startTime: iso(48) } : {}) }
     const { db, c } = fixture({ orders: [order] })
     optimistic(db)
     const refunds = gateway(db, c, () => 'SUCCESS')

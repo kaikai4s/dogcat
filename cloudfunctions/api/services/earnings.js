@@ -1,11 +1,15 @@
-const { readOptionalDocument } = require('../utils/documentPages')
+const { readDocuments, readOptionalDocument } = require('../utils/documentPages')
+const { getOrderSessionPricing } = require('../utils/orderSessionPricing')
+const { allocateCents, freezeSessionStaff, sessionRefundTotals } = require('../utils/orderSessionSettlement')
 
 module.exports = function createService({
   db,
   getSystemSettings,
   now,
   parseDateValue,
-  releaseWechatTransferQuota
+  releaseWechatTransferQuota,
+  offsetStaffDebt,
+  lockStaffFunds
 }) {
   function splitOrderCents(grossCents, rate) {
     const platformCents = Math.round(grossCents * (1 - rate))
@@ -47,6 +51,11 @@ module.exports = function createService({
 
   async function resolveStaffCommissionRate(order, defaultRate) {
     const fallback = Number(defaultRate)
+    if (order?.sessionSettlementVersion === 1 && order.staffCommissionRate != null) {
+      const frozen = Number(order.staffCommissionRate)
+      if (!Number.isFinite(frozen) || frozen < 0 || frozen > 1) throw new Error('场次提成比例异常，请联系管理员核对')
+      return frozen
+    }
     if (!order?.staffOpenid) return fallback
     const direct = order.staffProfileId ? await readOptionalDocument(db, 'staff_profiles', order.staffProfileId) : null
     const profile = direct?.openid === order.staffOpenid ? direct
@@ -69,10 +78,10 @@ module.exports = function createService({
         urgentBonus: Number(order.urgentBonus || 0)
       }
     }
-    if (!order.payAmount) return { earningAmount: 0, commissionRate: 0.7 }
+    if (!order.payAmount && !order.staffSettlementPayAmount) return { earningAmount: 0, commissionRate: 0.7 }
     const settings = await getSystemSettings()
     const rate = await resolveStaffCommissionRate(order, settings.settlement.staffCommissionRate ?? 0.7)
-    const grossCents = Math.round(Number(order.payAmount || 0) * 100)
+    const grossCents = Math.round(Number(order.staffSettlementPayAmount ?? order.payAmount ?? 0) * 100)
     const { staffCents } = splitOrderCents(grossCents, rate)
     const earningAmount = staffCents / 100
     return { earningAmount, commissionRate: rate }
@@ -85,11 +94,54 @@ module.exports = function createService({
 
   async function ensureStaffEarning(order, completedAt = now(), options = {}) {
     if (!order || !order._id || !order.staffOpenid) return null
+    if (order.sessionSettlementVersion === 1 && !options.sessionIndex) {
+      const execute = async transaction => {
+        const existing = await readDocuments(transaction, db.command, 'staff_earnings', { orderId: order._id })
+        if (existing.some(row => !row.sessionIndex)) throw new Error('已有整单收益，请先核对后再启用场次结算')
+        const sessions = freezeSessionStaff(order)
+        const pricing = getOrderSessionPricing(order, sessions)
+        const refunds = await readDocuments(transaction, db.command, 'refunds', { orderId: order._id })
+        const refunded = sessionRefundTotals(order, refunds)
+        const requestedDeduction = Math.round(Number(options.deductAmount ?? order.adminManualDeductEarning ?? 0) * 100)
+        const deducted = existing.filter(row => row.staffOpenid === order.staffOpenid)
+          .reduce((sum, row) => sum + Math.round(Number(row.deductAmount || 0) * 100), 0)
+        const remainingDeduction = Math.max(0, requestedDeduction - deducted)
+        const deductionWeights = []
+        for (const session of sessions) {
+          const eligible = session.staffOpenid === order.staffOpenid && !existing.some(row => Number(row.sessionIndex) === Number(session.index)) &&
+            (session.status === 'completed' || options.includeUnservedSessions)
+          const reward = eligible && remainingDeduction ? await calculateStaffEarningForOrder({ ...order,
+            staffSettlementPayAmount: session.settlementPayAmount, staffCommissionRate: session.commissionRate,
+            isUrgent: Number(session.urgentStaffReward) > 0, urgentStaffReward: session.urgentStaffReward }) : null
+          deductionWeights.push(reward ? Math.round(reward.earningAmount * 100) : 0)
+        }
+        if (remainingDeduction > deductionWeights.reduce((sum, value) => sum + value, 0)) throw new Error('违规扣除金额不能大于当前宠托师尚未结算场次收益')
+        const deductions = allocateCents(remainingDeduction, deductionWeights)
+        const entries = []
+        for (const [index, session] of sessions.entries()) {
+          if (session.status !== 'completed' && !options.includeUnservedSessions) continue
+          if (!session.staffOpenid) continue
+          const entry = await ensureStaffEarning({ ...order, ...session, _id: order._id,
+            payAmount: pricing[index].payAmount, staffSettlementPayAmount: session.settlementPayAmount ?? pricing[index].payAmount,
+            isUrgent: Number(session.urgentStaffReward) > 0, urgentStaffReward: Number(session.urgentStaffReward || 0),
+            staffCommissionRate: session.commissionRate ?? order.staffCommissionRate,
+            adminManualDeductEarning: deductions[index] / 100
+          }, session.finishedAt || completedAt, { ...options, deductAmount: deductions[index] / 100, transaction, sessionIndex: session.index,
+            sessionRefundedAmount: (refunded.get(Number(session.index)) || 0) / 100 })
+          if (entry) entries.push(entry)
+        }
+        return entries.length ? { ...entries[entries.length - 1], amount: entries.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100,
+          deductAmount: entries.filter(row => row.staffOpenid === order.staffOpenid).reduce((sum, row) => sum + Math.round(Number(row.deductAmount || 0) * 100), 0) / 100,
+          sessionEarnings: entries } : null
+      }
+      return options.transaction ? execute(options.transaction) : db.runTransaction(execute)
+    }
     const settings = await getSystemSettings()
     const rate = await resolveStaffCommissionRate(order, settings.settlement.staffCommissionRate ?? 0.7)
     const grossCents = Math.round(Number(order.payAmount || 0) * 100)
     const grossAmount = grossCents / 100
-    let baseCents = splitOrderCents(grossCents, rate).staffCents
+    const standardCents = splitOrderCents(grossCents, rate).staffCents
+    let baseCents = splitOrderCents(Math.round(Number(order.staffSettlementPayAmount ?? order.payAmount ?? 0) * 100), rate).staffCents
     if (order.isUrgent && Number(order.urgentStaffReward) > 0) {
       baseCents = Math.round(Number(order.urgentStaffReward) * 100)
     }
@@ -118,6 +170,7 @@ module.exports = function createService({
     const earning = {
       orderId: order._id,
       orderNo: order.orderNo || '',
+      ...(options.sessionIndex ? { sessionIndex: options.sessionIndex } : {}),
       staffOpenid: order.staffOpenid || '',
       staffUserId: order.staffUserId || '',
       staffProfileId: order.staffProfileId || '',
@@ -126,6 +179,7 @@ module.exports = function createService({
       commissionRate: rate,
       amount: earningAmount,
       originalAmount,
+      platformSubsidyAmount: Math.max(0, baseCents - standardCents) / 100,
       deductAmount,
       deductReason,
       isDeducted: deductAmount > 0,
@@ -139,7 +193,7 @@ module.exports = function createService({
     }
     // 固定订单级 ID + 事务，避免重复点击完单、定时任务和人工完单并发时重复入账。
     // 历史随机 ID 由普通查询发现，再进行事务点读；事务写入统一使用文档操作。
-    const earningId = `earning_order_${order._id}`
+    const earningId = `earning_order_${order._id}${options.sessionIndex ? `_session_${options.sessionIndex}` : ''}`
     const execute = async transaction => {
       async function readEarning(id) {
         try {
@@ -151,7 +205,8 @@ module.exports = function createService({
       }
       const fixed = await readEarning(earningId)
       if (fixed) return fixed
-      const candidate = (await db.collection('staff_earnings').where({ orderId: order._id }).limit(1).get()).data[0]
+      const candidate = (await transaction.collection('staff_earnings').where({ orderId: order._id,
+        ...(options.sessionIndex ? { sessionIndex: options.sessionIndex } : {}) }).limit(1).get()).data[0]
       if (candidate) {
         const legacy = await readEarning(candidate._id)
         if (legacy && legacy.orderId === order._id) return legacy
@@ -175,8 +230,9 @@ module.exports = function createService({
       value.pendingRefundIds = [...new Set([...(currentOrder?.pendingEarningRefundIds || []), ...(options.pendingRefundIds || [])])]
       // A completion racing a refund may create this ledger after the refund
       // was finalized. Explicit retained-amount overrides already include it.
-      if (options.overrideAmount === undefined && Number(currentOrder?.refundedAmount) > 0 && grossCents > 0) {
-        const refundedCents = Math.round(Number(currentOrder.refundedAmount) * 100)
+      const refundedAmount = options.sessionIndex ? options.sessionRefundedAmount : currentOrder?.refundedAmount
+      if (options.overrideAmount === undefined && Number(refundedAmount) > 0 && grossCents > 0) {
+        const refundedCents = Math.round(Number(refundedAmount) * 100)
         if (!Number.isSafeInteger(refundedCents) || refundedCents > grossCents) throw new Error('订单已退款金额异常，请核对收益')
         const deduction = Math.min(Math.round(value.amount * 100), Math.round(baseCents * refundedCents / grossCents))
         value.amount = (Math.round(value.amount * 100) - deduction) / 100
@@ -214,6 +270,15 @@ module.exports = function createService({
         },
         createdAt: time
       } })
+      if (!isMock && !order.isUrgent && value.platformSubsidyAmount > 0) {
+        await transaction.collection('finance_logs').doc(`${earningId}_price_subsidy`).set({ data: {
+          action: 'staff_price_subsidy', targetType: 'staff_earning', targetId: earningId,
+          orderId: order._id, staffOpenid: order.staffOpenid, amountDelta: 0,
+          detail: { subsidyAmount: value.platformSubsidyAmount, includedInEarningId: earningId,
+            customerPayAmount: grossAmount, settlementPayAmount: Number(order.staffSettlementPayAmount), commissionRate: rate },
+          createdAt: time
+        } })
+      }
       return { _id: earningId, ...value }
     }
     return options.transaction ? execute(options.transaction) : db.runTransaction(execute)
@@ -221,6 +286,7 @@ module.exports = function createService({
 
   async function refreshStaffEarnings(openid = '') {
     const time = now()
+    const staffToOffset = new Set(openid ? [openid] : [])
 
     // 1. 回溯清洗存量被误标或历史遗留的模拟收益（状态为 available，但实为 mock 支付）以及已释放/驳回提现单残留的 withdrawRequestId
     try {
@@ -232,6 +298,7 @@ module.exports = function createService({
         const res = await db.collection('staff_earnings').where(where).orderBy('_id', 'asc').limit(100).get()
         const availableRows = res.data || []
         for (const earning of availableRows) {
+          if (earning.staffOpenid) staffToOffset.add(earning.staffOpenid)
           if (await isMockEarning(earning)) {
             await quarantineMockEarning(earning, 'available', time)
             continue
@@ -275,6 +342,7 @@ module.exports = function createService({
       const res = await db.collection('staff_earnings').where(where).orderBy('_id', 'asc').limit(100).get()
       const rows = res.data || []
       for (const earning of rows) {
+        if (earning.staffOpenid) staffToOffset.add(earning.staffOpenid)
         if (await isMockEarning(earning)) {
           await quarantineMockEarning(earning, 'pending', time)
           continue
@@ -287,6 +355,7 @@ module.exports = function createService({
       if (rows.length < 100) break
       cursor = rows[rows.length - 1]._id
     }
+    for (const staffOpenid of staffToOffset) await offsetStaffDebt(staffOpenid)
   }
 
   function summarizeStaffEarnings(earnings = []) {
@@ -299,7 +368,11 @@ module.exports = function createService({
       }
       summary.total = Math.round((summary.total + amount) * 100) / 100
       const redeemed = Number(earning.redeemedAmount || 0)
-      summary.total = Math.round((summary.total + redeemed) * 100) / 100
+      const debtOffset = Number(earning.debtOffsetAmount || 0)
+      summary.debtOffset = Math.round((summary.debtOffset + debtOffset) * 100) / 100
+      summary.debtAmount = Math.round((summary.debtAmount + Number(earning.overpaidDebtAmount || 0)) * 100) / 100
+      summary.debtRepaid = Math.round((summary.debtRepaid + Number(earning.overpaidDebtRepaidAmount || 0)) * 100) / 100
+      summary.total = Math.round((summary.total + redeemed + debtOffset) * 100) / 100
       summary.redeemed = Math.round((summary.redeemed + redeemed) * 100) / 100
       if (earning.status === 'pending') summary.pending = Math.round((summary.pending + amount) * 100) / 100
       const availableHeld = earning.status === 'available' && Boolean(earning.withdrawRequestId || earning.frozenIncidentId || earning.pendingRefundIds?.length)
@@ -308,12 +381,20 @@ module.exports = function createService({
       if (earning.status === 'withdrawn') summary.withdrawn = Math.round((summary.withdrawn + amount) * 100) / 100
       if (earning.status === 'frozen' || availableHeld) summary.frozen = Math.round((summary.frozen + amount) * 100) / 100
       return summary
-    }, { total: 0, pending: 0, available: 0, withdrawing: 0, withdrawn: 0, frozen: 0, mockTotal: 0, redeemed: 0 })
+    }, { total: 0, pending: 0, available: 0, withdrawing: 0, withdrawn: 0, frozen: 0, mockTotal: 0, redeemed: 0, debtOffset: 0, debtAmount: 0, debtRepaid: 0 })
   }
 
-  const { adjustStaffEarningsForRefund } = require('./refundEarnings')({ db, now, parseDateValue, releaseWechatTransferQuota })
+  const { adjustStaffEarningsForRefund } = require('./refundEarnings')({ db, now, parseDateValue, releaseWechatTransferQuota, lockStaffFunds })
 
   function buildOrderProfitSummary(order, actualEarning = null, commissionRate = 0.7) {
+    if (Array.isArray(actualEarning)) {
+      const entries = order?.sessionSettlementVersion === 1 ? actualEarning : actualEarning.slice(0, 1)
+      actualEarning = entries.length ? { ...entries[0],
+        ...Object.fromEntries(['amount', 'redeemedAmount', 'debtOffsetAmount', 'overpaidDebtRepaidAmount', 'deductAmount', 'platformSubsidyAmount'].map(key => [key,
+          entries.reduce((sum, row) => sum + Math.round(Number(row[key] || 0) * 100), 0) / 100])),
+        ...(order?.sessionSettlementVersion === 1 ? { sessionEarnings: entries } : {})
+      } : null
+    }
     if (!order) {
       return {
         hasPayment: false,
@@ -372,7 +453,7 @@ module.exports = function createService({
 
     const isFullyRefunded = !isRefunding && netPayAmount <= 0 && refundAmount >= payAmount
     const actualStaffReward = actualEarning && typeof actualEarning.amount === 'number'
-      ? Math.round((actualEarning.amount + Number(actualEarning.redeemedAmount || 0)) * 100) / 100
+      ? Math.round((actualEarning.amount + Number(actualEarning.redeemedAmount || 0) + Number(actualEarning.debtOffsetAmount || 0) - Number(actualEarning.overpaidDebtRepaidAmount || 0)) * 100) / 100
       : null
     if (isFullyRefunded && !actualStaffReward) {
       return {
@@ -404,7 +485,9 @@ module.exports = function createService({
     if (actualStaffReward !== null) {
       staffReward = actualStaffReward
       deductAmount = Number(actualEarning.deductAmount || 0)
-      if (isFixedUrgentReward) {
+      if (actualEarning.sessionEarnings) {
+        commissionText = '按各场次冻结标准结算'
+      } else if (isFixedUrgentReward) {
         commissionText = '加急补贴一口价'
       } else if (actualEarning.commissionRate !== undefined && actualEarning.commissionRate !== null) {
         commissionText = `${Math.round(actualEarning.commissionRate * 100)}%`
@@ -420,8 +503,9 @@ module.exports = function createService({
         staffReward = Math.max(0, staffReward - deductAmount)
       }
     } else {
-      const netPayCents = Math.max(0, Math.round(netPayAmount * 100))
-      staffReward = splitOrderCents(netPayCents, rate).staffCents / 100
+      const settlementCents = Math.round(Number(order.staffSettlementPayAmount ?? payAmount) * 100)
+      const netSettlementCents = Math.max(0, Math.round(settlementCents * netPayAmount / payAmount))
+      staffReward = splitOrderCents(netSettlementCents, rate).staffCents / 100
       if (Number(order.adminManualDeductEarning) > 0) {
         deductAmount = Number(order.adminManualDeductEarning)
         staffReward = Math.max(0, staffReward - deductAmount)

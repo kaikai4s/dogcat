@@ -22,7 +22,9 @@ module.exports = function createService({
     const pageSize = limit > 0 ? Math.min(limit, 100) : 100
     while (true) {
       const res = await db.collection('orders').where({ staffOpenid, status: 'completed' }).orderBy('completedAt', 'desc').orderBy('_id', 'asc').skip(offset).limit(pageSize).get()
-      const page = (res.data || []).filter((order) => !isAdminDeletedOrder(order))
+      const page = (res.data || []).filter((order) => !isAdminDeletedOrder(order) &&
+        order.paymentStatus !== 'refunded' && order.refundStatus !== 'full_refunded' && !order.completionRewardsRevokedAt &&
+        !(Number(order.payAmount) > 0 && Math.round(Number(order.refundedAmount || 0) * 100) >= Math.round(Number(order.payAmount) * 100)))
       list.push(...page)
       if (limit > 0 && list.length >= limit) return list.slice(0, limit)
       if ((res.data || []).length < pageSize) return list

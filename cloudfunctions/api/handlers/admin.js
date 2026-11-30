@@ -2294,15 +2294,19 @@ module.exports = function createHandler(context) {
       const settings = await getSystemSettings().catch(() => ({}))
       const commissionRate = Number(settings?.settlement?.staffCommissionRate ?? 0.7)
       const earningsByOrderId = new Map()
-      const earningOrderIds = page.list.filter(item => item.staffOpenid).map(item => item._id)
+      const earningOrderIds = page.list.filter(item => item.staffOpenid || item.sessionSettlementVersion === 1).map(item => item._id)
       for (let i = 0; i < earningOrderIds.length; i += 20) {
         const rows = await readScopedDocuments('staff_earnings', { orderId: db.command.in(earningOrderIds.slice(i, i + 20)) }, 'createdAt', 'desc')
-        rows.forEach(row => { if (!earningsByOrderId.has(row.orderId)) earningsByOrderId.set(row.orderId, row) })
+        rows.forEach(row => {
+          if (!earningsByOrderId.has(row.orderId)) earningsByOrderId.set(row.orderId, [])
+          earningsByOrderId.get(row.orderId).push(row)
+        })
       }
       const rateCache = new Map()
       const list = await Promise.all(page.list.map(async (item) => {
         const display = await attachAdminOrderContactData(item)
-        const actualEarning = earningsByOrderId.get(item._id) || null
+        const earningRows = earningsByOrderId.get(item._id) || []
+        const actualEarning = earningRows[0] || null
         const key = item.staffOpenid || ''
         let orderRate = actualEarning?.commissionRate ?? commissionRate
         let profitError = ''
@@ -2315,7 +2319,7 @@ module.exports = function createHandler(context) {
           }
         }
         const profitSummary = !profitError && typeof buildOrderProfitSummary === 'function'
-          ? buildOrderProfitSummary(item, actualEarning, orderRate)
+          ? buildOrderProfitSummary(item, earningRows, orderRate)
           : null
         return {
           ...display,
@@ -2409,7 +2413,7 @@ module.exports = function createHandler(context) {
         }
       }
       const profitSummary = !profitError && typeof buildOrderProfitSummary === 'function'
-        ? buildOrderProfitSummary(order.data, actualEarning, commissionRate)
+        ? buildOrderProfitSummary(order.data, earningRows, commissionRate)
         : null
       displayOrder.profitSummary = profitSummary
       displayOrder.profitError = profitError
@@ -2463,7 +2467,7 @@ module.exports = function createHandler(context) {
       if (!staffProfileId) throw new Error('请选择宠托师')
       const orderRes = await db.collection('orders').doc(orderId).get().catch(() => ({ data: null }))
       if (!orderRes || !orderRes.data) throw new Error('订单不存在')
-      if (orderRes.data.status !== 'paid') throw new Error('仅已支付订单可派单')
+      if (!['paid', 'day_completed'].includes(orderRes.data.status)) throw new Error('仅待接单或当天已完成且有剩余场次的订单可派单')
       const profileRes = await db.collection('staff_profiles').doc(staffProfileId).get().catch(() => ({ data: null }))
       if (!profileRes || !profileRes.data) throw new Error('宠托师档案不存在')
       const profile = normalizeStaffWorkflow(profileRes.data)
@@ -2502,7 +2506,7 @@ module.exports = function createHandler(context) {
       if (!orderRes || !orderRes.data) throw new Error('订单不存在')
       const order = orderRes.data
       const prevStatus = order.status
-      if (prevStatus === targetStatus) throw new Error(`订单当前已处于该状态(${targetStatus})`)
+      if (prevStatus === targetStatus && !(targetStatus === 'paid' && order.staffOpenid)) throw new Error('订单当前已处于该状态')
 
       if (targetStatus === 'cancelled') {
         if (order.status !== 'pending_pay') throw new Error('已支付订单请通过退款流程处理，不能直接取消')
@@ -2558,6 +2562,10 @@ module.exports = function createHandler(context) {
       }
       let finalStatus = updateData.status
       await updateOrderStatusWithScheduling(orderId, order, updateData)
+      if (targetStatus === 'paid' && order.staffOpenid) {
+        await resolveOrderDispatchNotifications(orderId, { reason: 'admin_assignment_released', actor: openid, time })
+          .catch(error => console.error('[assignment-release-notifications]', { orderId, message: error.message }))
+      }
       if (targetStatus === 'completed') {
         if (order.groupBuyId) {
           await completeOrderService({ ...order, ...updateData, _id: orderId }, updateData.groupCompletionSession, time, { actor: 'admin' })
@@ -2635,8 +2643,9 @@ module.exports = function createHandler(context) {
         const baseReward = Number(standardEarning.earningAmount || 0)
         if (!Number.isFinite(baseReward) || baseReward < 0 || !Number.isSafeInteger(Math.round(baseReward * 100))) throw new Error('宠托师应得收益金额异常，请核对')
         if (deductCents > Math.round(baseReward * 100)) throw new Error(`违规扣除金额（¥${deductAmount.toFixed(2)}）不能大于宠托师原本应得收益（¥${baseReward.toFixed(2)}）`)
-        const sessions = normalizeServiceSessions(latest).map(session => ({ ...session, status: 'completed', finishedAt: session.finishedAt || time }))
-        const finalSession = sessions[sessions.length - 1]
+        const sessions = normalizeServiceSessions(latest).map(session => session.status === 'cancelled'
+          ? session : { ...session, status: 'completed', finishedAt: session.finishedAt || time })
+        const finalSession = sessions.filter(session => session.status === 'completed').slice(-1)[0]
         if (latest.groupBuyId && !finalSession) throw new Error('拼单服务场次缺失，请联系平台')
         const updateData = {
           status: latest.groupBuyId ? 'day_completed' : 'completed',
@@ -3729,24 +3738,28 @@ module.exports = function createHandler(context) {
       if (order.groupBuyId || order.source === 'community_groupbuy') {
         throw new Error('拼单需要整团调整，不能通过单笔订单加急改派拆开同团服务')
       }
-      if (order.status === 'day_completed' || Number(order.lastCompletedSessionIndex || 0) > 0 ||
-          (order.serviceSessions || []).some(session => ['completed', 'in_service', 'cancelled'].includes(session.status))) {
-        throw new Error('订单存在已履约或取消的服务场次，不可整单重新发布加急')
+      if (order.paymentStatus !== 'paid') throw new Error('订单支付或退款状态不可重新调度，请等待退款结果')
+      const hasCompletedSessions = (order.serviceSessions || []).some(session => session.status === 'completed')
+      if (hasCompletedSessions && typeof db.runTransaction !== 'function') throw new Error('剩余场次调度需要事务支持')
+      if (order.activeSessionIndex || (order.serviceSessions || []).some(session => session.status === 'in_service')) {
+        throw new Error('订单存在进行中场次，不可重新发布加急')
       }
       const originalSessions = Array.isArray(order.serviceSessions) && order.serviceSessions.length
         ? order.serviceSessions : [{index:1,startTime:order.startTime,endTime:order.endTime,status:'pending'}]
-      const originalFirstSession = originalSessions[0]
+      const nextSessionPosition = originalSessions.findIndex(session => !['completed', 'cancelled'].includes(session.status))
+      if (nextSessionPosition < 0) throw new Error('已无待服务场次，不可重新发布加急')
+      const originalFirstSession = originalSessions[nextSessionPosition]
 
       const checkins = typeof readScopedDocuments === 'function'
         ? await readScopedDocuments('checkin_logs', { orderId }).catch(() => [])
         : (((await db.collection('checkin_logs').where({ orderId }).limit(500).get().catch(() => ({ data: [] }))).data) || [])
       const staffCheckins = checkins.filter((item) => isActiveCheckin(item) && item.source !== 'admin' && item.eventType !== 'admin_supplement' && (!order.staffOpenid || item.staffOpenid === order.staffOpenid))
-      if (staffCheckins.length > 0) {
+      if (staffCheckins.some(item => !hasCompletedSessions || Number(item.serviceSessionIndex) === Number(originalFirstSession.index) && item.eventType !== 'sanitization')) {
         throw new Error('原宠托师已到场开始打卡履约，不可转为加急公共抢单，请刷新核实')
       }
       const earningRes = await db.collection('staff_earnings').where({ orderId }).limit(1).get().catch(() => ({ data: [] }))
-      if ((earningRes.data || []).length > 0) {
-        throw new Error('订单已经生成宠托师收益，不可重新指派')
+      if ((earningRes.data || []).some(row => !row.sessionIndex)) {
+        throw new Error('订单已经生成整单收益，请先核对后再改派剩余场次')
       }
 
       const staffReward = Number(data.staffReward)
@@ -3787,7 +3800,7 @@ module.exports = function createHandler(context) {
         const durationMs = origDurationMs > 0 ? origDurationMs : 3600000
         newEndTime = context.formatDateTimeParts(new Date(startTs + durationMs))
       }
-      const serviceSessions = originalSessions.map((session,index) => index === 0
+      const serviceSessions = originalSessions.map((session,index) => index === nextSessionPosition
         ? {...session,date:beijingDateText(newStartTime),startTime:newStartTime,endTime:newEndTime,status:'pending'} : session)
       for (let index=1; index<serviceSessions.length; index+=1) {
         if (toTimeValue(serviceSessions[index-1].endTime) > toTimeValue(serviceSessions[index].startTime)) {
@@ -3824,7 +3837,11 @@ module.exports = function createHandler(context) {
       ]
 
       const standardEarning = await calculateStaffEarningForOrder({ ...order, isUrgent: false })
-      const originalReward = standardEarning.earningAmount || 0
+      const prices = getOrderSessionPricing(order, originalSessions)
+      const remainingPaid = prices.reduce((sum, row, index) => sum + (['completed', 'cancelled'].includes(originalSessions[index].status) ? 0 : Math.round(row.payAmount * 100)), 0)
+      const originalReward = hasCompletedSessions && Number(order.payAmount) > 0
+        ? Math.round(Number(standardEarning.earningAmount || 0) * 100 * remainingPaid / Math.round(Number(order.payAmount) * 100)) / 100
+        : standardEarning.earningAmount || 0
       const urgentBonus = Math.max(0, Math.round((staffReward - originalReward) * 100) / 100)
 
       const updateData = {
@@ -3850,8 +3867,12 @@ module.exports = function createHandler(context) {
         staffProfileId: '',
         staffName: '',
         requestedStaffOpenid: '',
+        requestedStaffUserId: '',
         requestedStaffProfileId: '',
         requestedStaffName: '',
+        requestedStaffSnapshot: null,
+        ...(hasCompletedSessions ? { sessionSettlementVersion: 1, urgentRewardRemainingOnly: true,
+          originalStartTime: order.originalStartTime || order.startTime, trackBackfillUntil: null } : {}),
         acceptLocationLatitude: null,
         acceptLocationLongitude: null,
         travelDeparted: false,
@@ -3910,9 +3931,17 @@ module.exports = function createHandler(context) {
         await db.runTransaction(async (tx) => {
           const currentOrder = (await tx.collection('orders').doc(orderId).get()).data
           const terms = row => JSON.stringify([row.staffOpenid,row.serviceSessions,row.startTime,row.endTime,
-            row.payAmount,row.priceSnapshot,row.groupBuyId,row.groupBuyStatus,row.lastCompletedSessionIndex])
+            row.payAmount,row.paymentStatus,row.activeSessionIndex,row.checkinRevision,row.trackRevision,
+            row.priceSnapshot,row.groupBuyId,row.groupBuyStatus,row.lastCompletedSessionIndex])
           if (!currentOrder || currentOrder.status !== order.status || terms(currentOrder) !== terms(order)) {
             throw new Error('订单状态已被并发更新或已被宠托师抢先开始，转加急单失败，请刷新确认最新状态')
+          }
+          if (hasCompletedSessions) {
+            const frozen = await context.settleCompletedSessionsBeforeReassignment(tx, currentOrder)
+            updateData.serviceSessions = frozen.map((session, index) => ['completed', 'cancelled'].includes(session.status) ? session : {
+              ...serviceSessions[index], staffOpenid: '', staffUserId: '', staffProfileId: '', staffName: '',
+              startedAt: '', finishedAt: ''
+            })
           }
           if (evidenceDoc) {
             const createdEvidence = await tx.collection('staff_deposit_evidences').add({ data: evidenceDoc })

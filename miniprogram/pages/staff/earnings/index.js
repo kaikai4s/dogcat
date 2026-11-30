@@ -71,6 +71,7 @@ const earningStatusText = {
   frozen: '已冻结',
   settled: '已结算',
   redeemed: '已兑换',
+  debt_offset: '已抵扣欠款',
   deducted: '已扣除',
   refunded_void: '已退款作废',
   mock_settled: '模拟测试(不可提现)',
@@ -117,6 +118,8 @@ function withEarning(item, manualRedemption = false) {
     redeemedAmountText: money(item.redeemedAmount),
     adjustmentAmountText: money(item.deductedAmount),
     debtAmountText: money(item.overpaidDebtAmount),
+    debtOffsetText: money(item.debtOffsetAmount),
+    debtRepaidText: money(item.overpaidDebtRepaidAmount),
     expectedAmountText: money(expectedAmount),
     originalAmountText: money(expectedAmount),
     deductAmountText: money(deductAmount),
@@ -173,7 +176,7 @@ Page({
       ? decoratedEarnings.filter((item) => {
         if (status === 'available') return item.isAvailable
         if (status === 'pending') return item.status === 'pending' && !item.isMock
-        if (status === 'settled') return Number(item.redeemedAmount || 0) > 0 || ['withdrawing', 'withdrawn', 'settled', 'redeemed'].includes(item.status) || item.isMock
+        if (status === 'settled') return Number(item.redeemedAmount || 0) > 0 || ['withdrawing', 'withdrawn', 'settled', 'redeemed', 'debt_offset'].includes(item.status) || item.isMock
         return true
       })
       : decoratedEarnings
@@ -239,7 +242,7 @@ Page({
           ? decoratedEarnings.filter((item) => {
             if (currentFilter === 'available') return item.isAvailable
             if (currentFilter === 'pending') return item.status === 'pending' && !item.isMock
-            if (currentFilter === 'settled') return Number(item.redeemedAmount || 0) > 0 || ['withdrawing', 'withdrawn', 'settled', 'redeemed'].includes(item.status) || item.isMock
+            if (currentFilter === 'settled') return Number(item.redeemedAmount || 0) > 0 || ['withdrawing', 'withdrawn', 'settled', 'redeemed', 'debt_offset'].includes(item.status) || item.isMock
             return true
           })
           : decoratedEarnings
@@ -248,6 +251,9 @@ Page({
             ...balance,
             assetSummary: balance.assetSummary ? { ...balance.assetSummary, availableAmountText: money(balance.assetSummary.availableAmount), totalAmountText: money(balance.assetSummary.totalAmount) } : null,
             availableText: money(balance.available),
+            debtAmountText: money(balance.debtAmount),
+            debtOffsetText: money(balance.debtOffset),
+            debtRepaidText: money(balance.debtRepaid),
             estimatedText: money(balance.estimated),
             redeemedText: money(balance.redeemed),
             pendingText: money(balance.pending),

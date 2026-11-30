@@ -32,6 +32,45 @@ function setup({ orders, payments = [], gateway } = {}) {
 }
 const payment = { _id: 'pay', orderId: 'order', paymentNo: 'P1', status: 'pending', channel: 'wechat' }
 
+test('manual cancellation accepts ORDER_NOT_EXIST without waiting for expiration', async () => {
+  const { db, cancelUnpaidOrder } = setup({ payments: [payment], gateway: () => {
+    throw Object.assign(new Error('not found'), { code: 'ORDER_NOT_EXIST' })
+  } })
+  db.state.orders[0].createdAt = fixedNow
+  assert.equal(await cancelUnpaidOrder(structuredClone(db.state.orders[0])), true)
+  assert.equal(db.state.orders[0].status, 'cancelled')
+  assert.equal(db.state.user_coupons[0].status, 'available')
+})
+
+for (const orderType of ['service', 'mall']) {
+  test(`late real payment for cancelled ${orderType} is booked once with a durable refund intent and no dispatch`, async () => {
+    const collectionName = orderType === 'mall' ? 'mall_orders' : 'orders'
+    const cancelled = { _id: 'late', status: 'cancelled', paymentStatus: 'closed', paymentNo: 'P1', payAmount: 10, publishMode: 'open' }
+    const db = createCollectionStore({ [collectionName]: [cancelled], payments: [{ ...payment, orderId: 'late', amount: 10, status: 'closed' }] })
+    let refundCalls = 0
+    const context = { db, crypto: require('node:crypto'), now: () => fixedNow,
+      amountYuanToFen: value => Math.round(value * 100),
+      getPayableOrder: async () => ({ order: db.state[collectionName][0], collectionName, orderType }),
+      requestOrderRefund: async current => {
+        refundCalls++
+        assert.equal(current.paymentStatus, 'paid')
+        assert.equal(db.state[collectionName][0].oversoldRefundFailed, true)
+      },
+      notifyEligibleSittersForPublicOrder: async () => assert.fail('cancelled payment cannot publish an order'),
+      notifyMallPaidAdmins: async () => assert.fail('cancelled payment cannot announce fulfillment')
+    }
+    const service = require('../../cloudfunctions/api/services/paymentSettlement')(context)
+    await service.settleOrderPayment('late', { paymentNo: 'P1', channel: 'wechat', wxTransactionId: 'wx-late' })
+    await service.settleOrderPayment('late', { paymentNo: 'P1', channel: 'wechat', wxTransactionId: 'wx-late' })
+    assert.equal(db.state.payments[0].status, 'success')
+    assert.equal(db.state[collectionName][0].status, 'cancelled')
+    assert.equal(db.state[collectionName][0].refundReason, '订单取消后支付到账，自动原路退回')
+    assert.equal(db.state.finance_logs.length, 1)
+    assert.equal(db.state.finance_logs[0].amountDelta, 10)
+    assert.equal(refundCalls, 1)
+  })
+}
+
 test('timeout cancellation pages past 100 orders while changing their status', async () => {
   const orders = Array.from({ length: 205 }, (_, i) => ({ _id: `o${String(i).padStart(3, '0')}`, status: 'pending_pay', paymentStatus: 'unpaid', createdAt: new Date('2026-09-21T03:00:00Z') }))
   const { db, cancelUnpaidOrders } = setup({ orders })
@@ -125,7 +164,7 @@ test('WeChat closed or nonexistent transactions allow local cancellation', async
 
 test('new prepay request passes original order deadline to WeChat', async () => {
   const order = { _id: 'order', payAmount: 10, status: 'pending_pay', paymentStatus: 'unpaid', createdAt: new Date('2026-09-21T03:45:00Z') }
-  const db = createCollectionStore({ payments: [payment] })
+  const db = createCollectionStore({ orders: [{ ...order, paymentStatus: 'paying', paymentNo: payment.paymentNo }], payments: [payment] })
   let body
   const handler = require('../../cloudfunctions/api/handlers/payment')({
     db, ORDER_STATUS: { PAID: 'paid', PENDING_PAY: 'pending_pay' },

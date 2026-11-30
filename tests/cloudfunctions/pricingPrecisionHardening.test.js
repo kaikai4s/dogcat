@@ -50,6 +50,27 @@ test('1. multi-pet multi-day pricing precision: no floating point IEEE-754 drift
   assert.equal(String(pricing.amount).includes('000000000'), false)
 })
 
+test('walk pricing uses the largest selected dog, independent of pet order and cat weight', async () => {
+  const db = createCollectionStore({ service_prices: [{ key: 'walk', label: '遛狗', price: 69, internPrice: 49, extraPetRule: 'dog', extraPetFee: 20 }] })
+  const c = require('../../cloudfunctions/api/services/context')({ db })
+  const small = { _id: 'small', species: 'dog', weight: 5 }
+  const large = { _id: 'large', species: 'dog', weight: 30 }
+  const cat = { _id: 'cat', species: 'cat', weight: 100 }
+  const data = { serviceTypes: ['visit_fee', 'walk'], startTime: '2099-09-01 10:00' }
+  const quote = pets => c.calcOrderPricing(data, pets, { staffPriceLevel: 'certified' })
+  const baseline = await quote([small, large, cat])
+  for (const pets of [[cat, small, large], [large, cat, small]]) {
+    const result = await quote(pets)
+    assert.equal(result.amount, baseline.amount)
+    assert.equal(result.priceSnapshot.weight, 30)
+  }
+  assert.equal(baseline.priceItems.find(row => row.key === 'walk').price, 119)
+  for (const [weight, price] of [[9.99, 69], [10, 89], [25, 89], [25.01, 119]]) {
+    const result = await quote([{ ...small, weight }, cat])
+    assert.equal(result.priceItems.find(row => row.key === 'walk').price, price)
+  }
+})
+
 test('2. coupon discount calculation: subtraction does not generate 0.30000000000000004 floating error', () => {
   const { applyCouponToPricing } = require('../../cloudfunctions/api/services/coupons')({
     now: () => new Date(),

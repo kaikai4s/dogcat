@@ -2,7 +2,7 @@ const { documentPages } = require('../utils/documentPages')
 
 module.exports = function createService({
   db, crypto, now, safeText, getSystemSettings, getWechatPayConfig,
-  wechatPayRequest, amountYuanToFen, recordStaffDepositRefundSuccess, finalizeStaffDepositExit
+  wechatPayRequest, amountYuanToFen, recordStaffDepositRefundSuccess, finalizeStaffDepositExit, assertStaffDebtCleared
 }) {
   async function read(id) {
     const deposit = (await db.collection('staff_deposits').doc(id).get()).data
@@ -44,6 +44,7 @@ module.exports = function createService({
           refundFen + refundedFen + forfeitedFen + supplyFeeFen !== totalFen) throw new Error('退款金额与保证金余额不一致')
       if ((deposit.refundMchId && deposit.refundMchId !== config.mchId) ||
           (deposit.refundAppId && deposit.refundAppId !== config.appId)) throw new Error('原退款商户或小程序配置已变化，请先核对原单')
+      if (!deposit.refundNo) await assertStaffDebtCleared(tx, deposit.staffOpenid)
       const patch = deposit.refundNo ? {} : {
         refundNo: `DR${crypto.createHash('sha256').update(JSON.stringify([id, deposit.refundRevision || 0])).digest('hex').slice(0, 28).toUpperCase()}`,
         refundMchId: config.mchId, refundAppId: config.appId,

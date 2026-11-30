@@ -157,6 +157,7 @@ test('republishOrderAsUrgent atomically rolls back deposit evidence if order sta
         _id: 'order_atomic_conflict',
         orderNo: 'ORD_ATOMIC_001',
         status: 'assigned',
+        paymentStatus: 'paid',
         staffOpenid,
         payAmount: 100,
         startTime: '2026-10-20 10:00',

@@ -373,6 +373,7 @@ test('direct staff cancellation rechecks the latest partial compensation before 
 function enableRefundSettlement(s) {
   Object.assign(s.context, require('../../cloudfunctions/api/services/refundEarnings')({ ...s.context,
     parseDateValue: require('../../cloudfunctions/api/utils/time').parseDateValue }))
+  Object.assign(s.context, require('../../cloudfunctions/api/services/orderRewardRevocation')(s.context))
   Object.assign(s.context, createRefunds(s.context))
   Object.assign(s.context, createLifecycle(s.context))
   s.rebuild()

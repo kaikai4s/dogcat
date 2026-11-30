@@ -130,13 +130,12 @@ test('public calendar hides order identifiers, summaries and exception remarks',
   for (const secret of ['o001', 'PRIVATE-SERVICE', 'PRIVATE-REMARK']) assert.equal(JSON.stringify(result.data).includes(secret), false)
   assert.equal(result.data[0].busyOrders.length, 1)
 })
-test('server rejects missing or malformed grab coordinates', async () => {
-  const db = setup({ orders: [task(1)] }), api = loadCloudFunction('api', db, 's1')
+test('future reservations can be accepted without a current GPS fix', async () => {
   for (const coordinates of [{}, { currentLatitude: 91, currentLongitude: 121.5 }, { currentLatitude: 0, currentLongitude: 0 }]) {
+    const db = setup({ orders: [task(1)] }), api = loadCloudFunction('api', db, 's1')
     const result = await api.main({ module: 'staff', action: 'acceptOrder', data: { orderId: 'o001', ...coordinates } })
-    assert.equal(result.ok, false)
-    assert.match(result.message, /有效的实时位置/)
-    assert.equal(db.state.orders[0].status, 'paid')
+    assert.equal(result.ok, true, result.message)
+    assert.equal(db.state.orders[0].status, 'assigned')
   }
 })
 test('direct order creation serializes competing holds and keeps the payment deadline as hold lifetime', async () => {

@@ -31,6 +31,88 @@ function setup(orders = [order('a'), order('b')]) {
   return { db, context, assign }
 }
 
+test('remaining-session reassignment freezes each worker rate and creates no duplicate ledger', async () => {
+  const sessions = [
+    { index: 1, status: 'completed', startTime: '2099-09-29 10:00', endTime: '2099-09-29 11:00', startedAt: '2099-09-29 10:00', finishedAt: '2099-09-29 11:00', staffOpenid: 'staff' },
+    { index: 2, status: 'pending', startTime: `${date} 10:00`, endTime: `${date} 11:00`, commissionRate: 0.6 }
+  ]
+  const target = { ...order('relay'), status: 'day_completed', amount: 200, payAmount: 200, staffOpenid: 'staff', staffUserId: 'user', staffProfileId: 'profile', serviceSessions: sessions, lastCompletedSessionIndex: 1 }
+  const { db, context, assign } = setup([target])
+  db.state.staff_profiles[0].commissionRateOverride = 0.6
+  db.state.staff_profiles[1].commissionRateOverride = 0.8
+  await assign('relay', 'staff2', { admin: true })
+  const relay = db.state.orders[0]
+  assert.equal(relay.serviceSessions[0].staffOpenid, 'staff')
+  assert.equal(relay.serviceSessions[0].commissionRate, 0.6)
+  assert.equal(relay.serviceSessions[1].staffOpenid, 'staff2')
+  assert.equal(relay.serviceSessions[1].commissionRate, 0.8)
+  assert.equal(db.state.staff_earnings.length, 1)
+  assert.equal(db.state.staff_earnings[0].amount, 60)
+  db.state.staff_profiles[0].commissionRateOverride = 0.9
+  db.state.staff_profiles[1].commissionRateOverride = 0.9
+  relay.serviceSessions[1].status = 'completed'
+  relay.serviceSessions[1].finishedAt = `${date} 11:00`
+  await context.ensureStaffEarning(relay)
+  await context.ensureStaffEarning(relay)
+  assert.equal(db.state.staff_earnings.length, 2)
+  assert.equal(db.state.staff_earnings.find(row => row.sessionIndex === 2).amount, 80)
+  assert.equal(db.state.staff_earnings.find(row => row.sessionIndex === 2).staffOpenid, 'staff2')
+  assert.equal(db.state.finance_logs.filter(row => row.action === 'staff_earning_created').length, 2)
+  db.state.refunds = [{ _id: 'remaining', orderId: 'relay', status: 'success', refundAmount: 80, sessionRefunds: [{ index: 2, amount: 80 }] }]
+  await context.adjustStaffEarningsForRefund('relay', 80, 200, '后续场次退款', null, { refundId: 'remaining', cumulativeRefundAmount: 80 })
+  assert.equal(db.state.staff_earnings.find(row => row.sessionIndex === 1).amount, 60)
+  assert.equal(db.state.staff_earnings.find(row => row.sessionIndex === 2).amount, 16)
+  db.state.refunds.push({ _id: 'remaining-rest', orderId: 'relay', status: 'success', refundAmount: 20, sessionRefunds: [{ index: 2, amount: 20 }] })
+  await context.adjustStaffEarningsForRefund('relay', 20, 200, '退还剩余违约金', null, { refundId: 'remaining-rest', cumulativeRefundAmount: 100 })
+  assert.equal(db.state.staff_earnings.find(row => row.sessionIndex === 1).amount, 60)
+  assert.equal(db.state.staff_earnings.find(row => row.sessionIndex === 2).amount, 0)
+})
+
+test('remaining-session reassignment refuses an existing whole-order ledger', async () => {
+  const target = { ...order('relay'), status: 'day_completed', staffOpenid: 'staff', serviceSessions: [
+    { index: 1, status: 'completed' }, { index: 2, status: 'pending', startTime: `${date} 10:00`, endTime: `${date} 11:00` }
+  ] }
+  const { db, assign } = setup([target])
+  db.state.staff_earnings = [{ _id: 'legacy', orderId: 'relay', staffOpenid: 'staff', amount: 100, status: 'withdrawn' }]
+  await assert.rejects(assign('relay', 'staff2', { admin: true }), /已有整单收益/)
+  assert.equal(db.state.orders[0].staffOpenid, 'staff')
+  assert.equal(db.state.staff_earnings.length, 1)
+})
+
+for (const status of ['assigned', 'on_the_way', 'paid']) {
+  test(`${status} release clears pending session ownership and allows a new assignment`, async () => {
+    const target = { ...order('release'), status, staffOpenid: 'staff', staffUserId: 'user', staffProfileId: 'profile',
+      requestedStaffOpenid: 'staff', publishMode: 'direct', travelDeparted: true,
+      activeSessionIndex: 1, activeSessionDate: date, currentSessionStartedAt: '',
+      serviceSessions: [{ index: 1, status: 'pending', startTime: `${date} 10:00`, endTime: `${date} 11:00`,
+        staffOpenid: 'staff', staffUserId: 'user', staffProfileId: 'profile', commissionRate: 0.6, settlementPayAmount: 100 }] }
+    const { db, context, assign } = setup([target])
+    const released = await context.updateOrderStatusWithScheduling('release', structuredClone(target), {
+      status: 'paid', adminManualStatusRemark: '重新派单'
+    })
+    assert.equal(released.staffOpenid, '')
+    assert.equal(released.requestedStaffOpenid, '')
+    assert.equal(released.publishMode, 'open')
+    assert.equal(released.travelDeparted, false)
+    assert.equal(released.activeSessionIndex, 0)
+    assert.equal(released.serviceSessions[0].staffOpenid, undefined)
+    assert.equal(released.serviceSessions[0].commissionRate, undefined)
+    assert.equal(released.serviceSessions[0].settlementPayAmount, undefined)
+    assert.equal(released.assignmentReleaseHistory[0].staffOpenid, 'staff')
+    assert.ok(db.state.users.find(row => row._id === 'user').staffAssignmentRevision)
+    await assign('release', 'staff2', { admin: true })
+    assert.equal(db.state.orders[0].staffOpenid, 'staff2')
+  })
+}
+
+test('releasing ownership cannot erase an already completed session', async () => {
+  const target = { ...order('release'), status: 'day_completed', staffOpenid: 'staff',
+    serviceSessions: [{ index: 1, status: 'completed', staffOpenid: 'staff' }] }
+  const { db, context } = setup([target])
+  await assert.rejects(context.updateOrderStatusWithScheduling('release', structuredClone(target), { status: 'paid' }), /已履约场次/)
+  assert.deepEqual(db.state.orders[0], target)
+})
+
 test('daily quota checks later dates of an incoming multi-day order', async () => {
   const sessions = ['2099-09-29', date].map((day, i) => ({ index: i + 1, date: day, startTime: `${day} 16:00`, endTime: `${day} 17:00`, status: 'pending' }))
   const target = { ...order('target'), startTime: sessions[0].startTime, endTime: sessions[1].endTime, serviceSessions: sessions }

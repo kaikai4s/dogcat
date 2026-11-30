@@ -9,7 +9,7 @@ Page({
     if (this.data.assigning || !this.data.orderId || !this.data.staffProfileId) return
     wx.showModal({
       title: '确认派单',
-      content: '确认将该订单指派给选中的宠托师？',
+      content: '确认将待服务场次指派给选中的宠托师？已完成场次的人员、证据和收益不会变更；新宠托师需重新完成到场及消毒校验。',
       success: (res) => {
         if (!res.confirm || this.data.assigning) return
         this.setData({ assigning: true })

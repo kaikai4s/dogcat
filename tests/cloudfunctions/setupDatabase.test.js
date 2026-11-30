@@ -23,7 +23,7 @@ test('setupDatabase: initializes data without granting administrator identity', 
 
   assert.equal(res.ok, true)
   assert.equal(res.data.success, true)
-  assert.equal(res.data.totalCollections, 99)
+  assert.equal(res.data.totalCollections, 100)
   assert.equal(res.data.totalIndexesConfigured, 70)
   assert.ok(res.data.indexResults.some(index => index.collection === 'pet_memorial_live' && index.name === 'idx_memorial_live_scene'))
   for (const name of ['idx_memorial_catalog', 'idx_memorial_owner']) assert.ok(res.data.indexResults.some(index => index.collection === 'platform_configs' && index.name === name))

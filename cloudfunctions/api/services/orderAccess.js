@@ -18,7 +18,7 @@ module.exports = function createService({
   validateStaffTakeOrderAbility,
   withSitterUserProfile
 }) {
-  async function getOrderForAccess(openid, orderId, { allowAdmin = true } = {}) {
+  async function getOrderForAccess(openid, orderId, { allowAdmin = true, allowHistorical = false } = {}) {
     const user = await getUser(openid)
     let adminAccess = false
     const res = await db.collection('orders').doc(orderId).get().catch(() => ({ data: null }))
@@ -27,9 +27,10 @@ module.exports = function createService({
     order = await expireUnacceptedOrder(orderId, order)
     const isClient = order.clientOpenid === openid || (user._id && order.clientUserId === user._id)
     const isCurrentStaff = order.staffOpenid === openid || (user._id && order.staffUserId === user._id)
-    const isPreviousStaff = user.roles.includes('staff') && ((Array.isArray(order.previousStaffRecords) && order.previousStaffRecords.some((r) => r.staffOpenid === openid)) || order.originalStaffOpenid === openid)
-    const canPreviewForStaff = user.roles.includes('staff') && order.status === ORDER_STATUS.PAID && (isOpenOrder(order) || order.requestedStaffOpenid === openid)
-    let participantAccess = isClient || isCurrentStaff || order.requestedStaffOpenid === openid || canPreviewForStaff || isPreviousStaff
+    const isPreviousStaff = allowHistorical && user.roles.includes('staff') && (order.serviceSessions || []).some(session => session.status === 'completed' && session.staffOpenid === openid)
+    const isRequestedStaff = order.status === ORDER_STATUS.PAID && order.publishMode === 'direct' && !order.staffOpenid && order.requestedStaffOpenid === openid
+    const canPreviewForStaff = user.roles.includes('staff') && order.status === ORDER_STATUS.PAID && (isOpenOrder(order) || isRequestedStaff)
+    let participantAccess = isClient || isCurrentStaff || canPreviewForStaff || isPreviousStaff
     if (participantAccess && !isClient && !isCurrentStaff && !isPreviousStaff && user.roles.includes('staff')) {
       const profiles = await db.collection('staff_profiles').where({ openid }).limit(1).get()
       participantAccess = matchesStaffGender(order, profiles.data[0] || {})
@@ -40,6 +41,13 @@ module.exports = function createService({
     }
     if (isAdminDeletedOrder(order) && !adminAccess) throw new Error('订单不存在')
     if (!participantAccess && !adminAccess) throw new Error('无权访问订单')
+    if (isPreviousStaff && !isClient && !isCurrentStaff && !adminAccess) {
+      const sessions = order.serviceSessions.filter(session => session.status === 'completed' && session.staffOpenid === openid)
+      order = { _id: order._id, orderNo: order.orderNo || '', status: order.status,
+        serviceType: order.serviceType, serviceTypes: order.serviceTypes || [], serviceSummary: order.serviceSummary || '',
+        serviceSessions: sessions, isReassignedToOther: true, historicalStaffView: true,
+        reassignNotice: '后续场次已由平台重新调度，仅可查看本人已完成场次的履约证据及收益' }
+    }
     return { user, order }
   }
 
@@ -63,8 +71,8 @@ module.exports = function createService({
   }
 
   async function requireServiceReportAccess(openid, orderId) {
-    const { user, order } = await getOrderForAccess(openid, orderId)
-    const allowed = order.clientOpenid === openid || user.roles.includes('admin') || (user.roles.includes('staff') && order.staffOpenid === openid)
+    const { user, order } = await getOrderForAccess(openid, orderId, { allowHistorical: true })
+    const allowed = order.historicalStaffView || order.clientOpenid === openid || user.roles.includes('admin') || (user.roles.includes('staff') && order.staffOpenid === openid)
     if (!allowed) throw new Error('无权查看服务报告')
     return { user, order }
   }
@@ -160,12 +168,14 @@ module.exports = function createService({
       // 计算未履约场次的退款金额
       let refundTotal = 0
       let nextSessionDeducted = false
+      const sessionRefunds = []
       const currentTime = now().getTime()
 
       unservedSessions.forEach((session, idx) => {
         const perSessionCents = Math.round(sessionPricing[sessions.indexOf(session)].payAmount * 100)
         const sessionStart = toTimeValue(session.startTime)
         const hoursBefore = sessionStart ? (sessionStart - currentTime) / 36e5 : 0
+        sessionRefunds.push({ index: session.index, amount: (idx === 0 && hoursBefore < 24 ? Math.round(perSessionCents * 0.8) : perSessionCents) / 100 })
         if (idx === 0) {
           // 下一场次服务
           if (hoursBefore >= 24) {
@@ -191,6 +201,9 @@ module.exports = function createService({
         refundAmount: finalRefundAmount,
         refundStatus: finalRefundAmount > 0 ? 'processing' : 'not_required',
         ruleText,
+        needsNegotiation: (order.publishMode === 'direct' || order.assignmentSource === 'direct_accept') &&
+          toTimeValue(unservedSessions[0].startTime) - now().getTime() < 24 * 36e5,
+        sessionRefunds,
         isMultiDayPartialCancel: true,
         completedSessionsCount: completedSessions.length,
         unservedSessionsCount: unservedSessions.length
@@ -208,7 +221,8 @@ module.exports = function createService({
         const hoursAfterAccept = assignedAt ? (now().getTime() - assignedAt) / 36e5 : Infinity
         const freeGracePeriodHours = 2 // 免责取消时间窗口：2小时
 
-        if (hoursAfterAccept >= 0 && hoursAfterAccept <= freeGracePeriodHours) {
+        if (order.status === 'assigned' && !order.travelDeparted && !order.travelDepartedAt &&
+            hoursBeforeStart >= 24 && hoursAfterAccept >= 0 && hoursAfterAccept <= freeGracePeriodHours) {
           // 在免责时间窗口内，指定订单可免费取消
           return {
             canCancel: true,

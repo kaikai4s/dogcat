@@ -45,12 +45,14 @@ test('withdrawals: 6 笔 0.07 元收益在包含历史失败残留 withdrawReque
   const earningsService = createEarningsService({
     db,
     now: () => time,
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db, crypto: require('node:crypto'), now: () => time }),
     parseDateValue: (v) => new Date(v).getTime(),
     releaseWechatTransferQuota: async () => {}
   })
 
   const service = createService({
     db,
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db, crypto: require('node:crypto'), now: () => time }),
     crypto: require('node:crypto'),
     ...validation,
     findByClientRequestId: async () => null,
@@ -99,6 +101,7 @@ test('refreshStaffEarnings: 能够自动清洗 transfer_failed / failed / cancel
   const earningsService = createEarningsService({
     db,
     now: () => time,
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db, crypto: require('node:crypto'), now: () => time }),
     parseDateValue: (v) => new Date(v).getTime(),
     releaseWechatTransferQuota: async () => {}
   })

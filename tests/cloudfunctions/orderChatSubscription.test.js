@@ -185,7 +185,7 @@ for (const kind of ['previous', 'original', 'preview', 'admin', 'unrelated']) {
     const api = loadCloudFunction('api', db, 'reader')
     if (kind !== 'unrelated') {
       const detail = await api.main({ module: 'order', action: 'getOrderDetail', data: { id: 'order_1' } })
-      assert.equal(detail.ok, true, detail.message)
+      assert.equal(detail.ok, !['previous', 'original'].includes(kind), detail.message)
     }
     for (const action of ['listOrderSessionMessages', 'sendOrderSessionMessage']) {
       const result = await api.main({ module: 'order', action, data: { orderId: 'order_1', content: '不应发送' } })

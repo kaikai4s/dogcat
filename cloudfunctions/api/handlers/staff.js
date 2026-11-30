@@ -1864,22 +1864,12 @@ module.exports = function createHandler(context) {
       // 校验进行中订单总数上限与目标日期单日接单上限
       await assertStaffOrderCapacity(openid, order, orderId, settings)
 
-      // 验证抢单时的实时位置与订单距离
-      const currentLat = Number(data.currentLatitude)
-      const currentLng = Number(data.currentLongitude)
-      const orderLat = Number(order.serviceLatitude || order.addressLatitude || 0)
-      const orderLng = Number(order.serviceLongitude || order.addressLongitude || 0)
-
-      if (!hasCoordinate(currentLat, currentLng) || !hasCoordinate(orderLat, orderLng)) throw new Error('缺少有效的实时位置或订单定位，无法接单')
-
-      let distanceFromCurrent = null
-      if (hasCoordinate(currentLat, currentLng) && hasCoordinate(orderLat, orderLng)) {
-        distanceFromCurrent = calcDistanceKm(currentLat, currentLng, orderLat, orderLng)
-        const serviceRadiusKm = Number(profile.serviceRadiusKm || 5)
-        if (distanceFromCurrent !== null && distanceFromCurrent > serviceRadiusKm) {
-          throw new Error(`订单距离你当前位置约 ${formatDistance(distanceFromCurrent)}，超出 ${serviceRadiusKm}km 服务范围，无法接单`)
-        }
-      }
+      const currentLat = data.currentLatitude == null ? null : Number(data.currentLatitude)
+      const currentLng = data.currentLongitude == null ? null : Number(data.currentLongitude)
+      const orderLat = order.serviceLatitude ?? order.addressLatitude
+      const orderLng = order.serviceLongitude ?? order.addressLongitude
+      const distanceFromCurrent = hasCoordinate(currentLat, currentLng) && hasCoordinate(orderLat, orderLng)
+        ? calcDistanceKm(currentLat, currentLng, orderLat, orderLng) : null
 
       const risk = await checkAcceptOrderRisk(profile, enrichedOrder, { bundleOrders })
       for (const target of (bundleOrders || [order])) {

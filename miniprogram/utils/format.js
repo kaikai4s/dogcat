@@ -89,6 +89,7 @@ const pointSourceText = {
   playground_care: '每日关爱照料',
   order_complete: '完成订单',
   order_review: '评价订单',
+  order_refund_reward_reversal: '订单退款奖励撤销',
   admin_grant: '管理员操作',
   checkin_daily: '每日签到',
   reward_mail: '奖励邮箱',

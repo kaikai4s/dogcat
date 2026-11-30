@@ -250,12 +250,15 @@ module.exports = function createService(context) {
   async function getStaffDepositRefundPreview(depositId) {
     const deposit = (await db.collection('staff_deposits').doc(depositId).get()).data
     if (!deposit) throw new Error('保证金记录不存在')
-    return supplyRefundBreakdown(db, deposit)
+    const preview = await supplyRefundBreakdown(db, deposit)
+    const debtAmount = await context.getStaffDebt(deposit.staffOpenid)
+    return debtAmount > 0 ? { ...preview, debtAmount, blocked: true, blockedReason: `尚有待追回收益 ¥${debtAmount.toFixed(2)}，暂不可退还保证金` } : { ...preview, debtAmount: 0 }
   }
   async function requestStaffDepositRefund(openid, depositId, reason, admin = null) {
     return db.runTransaction(async tx => {
       const deposit = (await tx.collection('staff_deposits').doc(depositId).get().catch(() => ({ data: null }))).data
       if (!deposit || deposit.staffOpenid !== openid) throw new Error('保证金归属不匹配')
+      await context.assertStaffDebtCleared(tx, openid)
       if (deposit.refundStatus === 'requested') return { success: true, status: deposit.status }
       if (!['paid', 'partially_refunded'].includes(deposit.status) || !balances(deposit).available) throw new Error('暂无可退还保证金')
       const preview = await supplyRefundBreakdown(tx, deposit)
@@ -478,6 +481,7 @@ module.exports = function createService(context) {
       } else if (action === 'auditDepositRefund') {
         if (deposit.refundStatus !== 'requested' || deposit.status !== 'refund_requested') throw new Error('当前状态不可审核退款')
         if (data.approved === true) {
+          await context.assertStaffDebtCleared(tx, deposit.staffOpenid)
           await exitCheck(deposit.staffOpenid)
           if (!balance.available) throw new Error('暂无可退还保证金')
           const preview = await supplyRefundBreakdown(tx, deposit)
@@ -518,7 +522,8 @@ module.exports = function createService(context) {
         if (!['refund_approved', ...(gatewayRefund ? ['refunding'] : [])].includes(deposit.status) ||
             !['approved', ...(gatewayRefund ? ['processing'] : [])].includes(deposit.refundStatus)) throw new Error('仅已审核退款可确认付款')
         if (deposit.supplyPolicyAcceptedAt && deposit.supplyShipment && !deposit.supplyFeeSettledAt) throw new Error('首次用品费用尚未结算，请先核对报销并结算后退款')
-        let exitBlocked = await hasUnsettledFunds(tx, deposit.staffOpenid)
+        if (!gatewayRefund) await context.assertStaffDebtCleared(tx, deposit.staffOpenid)
+        let exitBlocked = await hasUnsettledFunds(tx, deposit.staffOpenid) || await context.getStaffDebt(deposit.staffOpenid, tx) > 0
         if (gatewayRefund) {
           // A successful gateway refund must be booked even if exit is still
           // waiting for earnings settlement or another business obligation.
@@ -626,7 +631,8 @@ module.exports = function createService(context) {
       for await (const rows of documentPages(tx, db.command, 'staff_deposits', { staffOpenid: deposit.staffOpenid })) {
         if (rows.some(row => money(row.availableRefundAmount || 0) > 0 || ['unpaid', 'refund_requested', 'refund_approved', 'refunding'].includes(row.status) || ['requested', 'approved', 'processing'].includes(row.refundStatus))) return false
       }
-      if (await hasUnsettledFunds(tx, deposit.staffOpenid)) return false
+      await context.lockStaffFunds(tx, deposit.staffOpenid)
+      if (await hasUnsettledFunds(tx, deposit.staffOpenid) || await context.getStaffDebt(deposit.staffOpenid, tx) > 0) return false
       await exitCheck(deposit.staffOpenid)
       const time = now()
       if (profile.exitStatus !== 'exited') {

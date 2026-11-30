@@ -35,6 +35,9 @@
       </view>
       <view class="stat-card" wx:if="{{balance.manualRedemption || balance.redeemed > 0}}"><view class="stat-number">¥{{balance.redeemedText}}</view><view class="stat-label">已兑换总额</view></view>
     </view>
+    <view class="withdraw-limit-tip" wx:if="{{balance.debtAmount > 0}}">待追回收益：¥{{balance.debtAmountText}}。后续可用收益会优先抵扣；结清前不可提现、兑换、结清或退还保证金。</view>
+    <view class="withdraw-limit-tip" wx:if="{{balance.debtOffset > 0}}">收益已用于抵扣欠款：¥{{balance.debtOffsetText}}</view>
+    <view class="withdraw-limit-tip" wx:if="{{balance.debtRepaid > 0}}">售后欠款累计已偿还：¥{{balance.debtRepaidText}}</view>
     <block wx:if="{{!balance.manualRedemption}}">
     <view class="withdraw-limit-tip">💡 微信零钱单笔金额：¥0.10～¥200.00；平台最低提现金额：¥{{balance.minWithdrawAmountText}}</view>
     <view class="withdraw-limit-tip" wx:if="{{balance.wechatTransferQuota}}" style="margin-top: 8rpx; color: #9a5a00;">今日平台剩余额度：{{balance.wechatTransferQuota.platformDailyRemainingAmount === null ? '不限' : '¥' + balance.wechatTransferQuota.platformDailyRemainingAmount}}</view>
@@ -140,6 +143,8 @@
         </view>
         <view class="info-row" wx:if="{{item.redeemedAmount > 0}}"><view class="label">本单已兑换</view><view class="value">¥{{item.redeemedAmountText}}</view></view>
         <view class="info-row" wx:if="{{item.deductedAmount > 0}}"><view class="label">退款/售后扣减</view><view class="value">-¥{{item.adjustmentAmountText}}</view></view>
+        <view class="info-row" wx:if="{{item.debtOffsetAmount > 0}}"><view class="label">本单收益抵扣欠款</view><view class="value">¥{{item.debtOffsetText}}</view></view>
+        <view class="info-row" wx:if="{{item.overpaidDebtRepaidAmount > 0}}"><view class="label">本单欠款已偿还</view><view class="value">¥{{item.debtRepaidText}}</view></view>
         <view class="info-row" wx:if="{{item.overpaidDebtAmount > 0}}"><view class="label">已发放收益待追回</view><view class="value">¥{{item.debtAmountText}}</view></view>
         <view class="info-row" wx:if="{{!item.isMock}}">
           <view class="label">{{balance.manualRedemption ? '结算时间' : '可提现时间'}}</view>

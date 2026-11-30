@@ -145,7 +145,18 @@ for (const time of ['2026-11-11 00:50', '2026-11-10T16:50:00Z', 1794329400000]) 
   })
 }
 
-test('sanitization from the preceding Beijing date is not reusable after midnight', async () => {
+test('sanitization remains valid across midnight for exactly fifteen minutes', () => {
+  const f = fixture()
+  const order = { _id: 'order', staffOpenid: 'staff', status: 'assigned', startTime: '2026-11-11 00:01' }
+  const photo = { ...f.db.state.checkin_logs[0], serverTime: '2026-11-10 23:58' }
+  assert.equal(f.c.isValidSanitization(photo, order, '2026-11-11 00:01'), true)
+  assert.equal(f.c.isValidSanitization(photo, order, '2026-11-11 00:13'), true)
+  assert.equal(f.c.isValidSanitization(photo, order, '2026-11-11 00:13:00.001'), false)
+  assert.equal(f.c.isValidSanitization(photo, order, '2026-11-10 23:57:59'), false)
+  assert.equal(f.c.isValidSanitization({ ...photo, isBackfilled: true }, order, '2026-11-11 00:01'), false)
+})
+
+test('sanitization from the preceding Beijing date is not reusable outside the validity window', async () => {
   const f = fixture()
   addFresh(f, { serverTime: '2026-11-10 23:59:59' })
   f.db.state.checkin_logs = f.db.state.checkin_logs.filter(row => row._id === 'fresh')

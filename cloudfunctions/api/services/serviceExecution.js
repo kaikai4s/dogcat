@@ -1,4 +1,5 @@
 const { currentKeyReturn } = require('../utils/keyReturnEvidence')
+const { freezeSessionStaff } = require('../utils/orderSessionSettlement')
 const { assertServiceCompletionTime } = require('./orderSessions')
 const { checkinMatchesVisit, assertCompletionSnapshot } = require('../utils/checkinVisit')
 
@@ -97,7 +98,7 @@ module.exports = function createService({
       assertServiceCompletionTime(order, activeSession, time)
     }
     const actor = options.actor || (isAuto ? 'system' : 'staff')
-    const completedSessions = markServiceSession(normalizeServiceSessions(order), activeSession.index, { status: 'completed', finishedAt: time })
+    const completedSessions = freezeSessionStaff(order, markServiceSession(normalizeServiceSessions(order), activeSession.index, { status: 'completed', finishedAt: time }))
     const finalSession = isFinalServiceSession({ ...order, serviceSessions: completedSessions }, activeSession)
     const orderId = order._id
 
@@ -242,6 +243,10 @@ module.exports = function createService({
       const clientUser = (await transaction.collection('users').doc(candidate._id).get()).data
       if (!clientUser || clientUser.openid !== clientOpenid) throw new Error('订单客户归属异常')
       const alreadyCompleted = currentOrder.status === ORDER_STATUS.COMPLETED
+      if (currentOrder.completionRewardsRevokedAt || currentOrder.paymentStatus === 'refunded' || currentOrder.refundStatus === 'full_refunded') {
+        if (!alreadyCompleted) throw new Error('已全额退款订单不可完成服务')
+        return { completedOrderCount: Number(clientUser.completedOrderCount || 0), pointsAwarded: false, alreadyCompleted: true, rewardsRevoked: true }
+      }
       if (!alreadyCompleted && options.completionPatch && !options.manualVerification) {
         assertCompletionSnapshot(currentOrder, order)
         if (currentOrder.completionType !== 'admin_manual' && currentOrder.adminVerifiedCompletion !== true) {
@@ -272,10 +277,13 @@ module.exports = function createService({
       // 2. 客户完单数防重累加
       let completedOrderCount = Number(clientUser.completedOrderCount || 0)
       if (!Number.isSafeInteger(completedOrderCount) || completedOrderCount < 0) throw new Error('客户完单次数异常，请核对')
+      let completionRewardSequence = Math.max(Number(clientUser.completionRewardSequence || 0), completedOrderCount)
+      if (!Number.isSafeInteger(completionRewardSequence)) throw new Error('完单奖励序号异常，请核对')
       if (!currentOrder.clientOrderCounted && !legacyManualCompletion) {
         completedOrderCount += 1
+        completionRewardSequence += 1
         await transaction.collection('users').doc(clientUser._id).update({
-          data: { completedOrderCount, updatedAt: time }
+          data: { completedOrderCount, completionRewardSequence, updatedAt: time }
         })
         orderPatch.clientOrderCounted = true
       }
@@ -284,7 +292,7 @@ module.exports = function createService({
       if (legacyManualCompletion) orderPatch.legacyManualAccountingNeedsReview = true
       const completionOrdinal = currentOrder.completionOrdinal != null
         ? Number(currentOrder.completionOrdinal)
-        : currentOrder.clientOrderCounted || legacyManualCompletion ? 0 : completedOrderCount
+        : currentOrder.clientOrderCounted || legacyManualCompletion ? 0 : completionRewardSequence
       if (!Number.isSafeInteger(completionOrdinal) || completionOrdinal < 0) throw new Error('订单完单序号异常，请核对')
       if (completionOrdinal) orderPatch.completionOrdinal = completionOrdinal
       else orderPatch.completionOrdinalNeedsReview = true

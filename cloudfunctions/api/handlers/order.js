@@ -5,7 +5,7 @@ const { filterTrackPoints } = require('../utils/trackQuality')
 const { getOrderRefundState } = require('../utils/orderRefundState')
 const { assertModuleAvailable } = require('../services/moduleMaintenance')
 const { readDocuments, readOptionalDocument } = require('../utils/documentPages')
-const { checkinMatchesVisit } = require('../utils/checkinVisit')
+const { checkinMatchesVisit, matchesHistoricalSession } = require('../utils/checkinVisit')
 const { assertServiceCompletionTime } = require('../services/orderSessions')
 
 module.exports = function createHandler(context) {
@@ -409,7 +409,8 @@ module.exports = function createHandler(context) {
 
     if (action === 'getOrderDetail') {
       const orderId = data.id || data.orderId
-      const access = await getOrderForAccess(openid, orderId)
+      const access = await getOrderForAccess(openid, orderId, { allowHistorical: true })
+      if (access.order.historicalStaffView) return access.order
       const user = access.user
       const [order] = await refreshOrderRefunds([access.order])
       const levels = await getMemberLevels()
@@ -546,6 +547,7 @@ module.exports = function createHandler(context) {
     if (action === 'createReview') {
       const { user, order } = await requireClientOrder(openid, data.orderId, '仅宠物主可评价')
       if (order.status !== 'completed') throw new Error('订单完成后才可评价')
+      if (['refunding', 'refunded'].includes(order.paymentStatus) || order.completionRewardsRevokedAt || order.refundStatus === 'full_refunded') throw new Error('退款处理中或已全额退款的订单不可新增评价')
       if (order.reviewedAt) throw new Error('该订单已评价')
       const existing = await db.collection('service_reviews').where({ orderId: data.orderId }).limit(1).get()
       if (existing.data && existing.data[0]) throw new Error('该订单已评价')
@@ -586,6 +588,7 @@ module.exports = function createHandler(context) {
         const currentOrder = (await tx.collection('orders').doc(data.orderId).get().catch(() => ({ data: null }))).data
         if (!currentOrder || currentOrder.clientOpenid !== openid) throw new Error('仅宠物主可评价')
         if (currentOrder.status !== 'completed') throw new Error('订单完成后才可评价')
+        if (['refunding', 'refunded'].includes(currentOrder.paymentStatus) || currentOrder.completionRewardsRevokedAt || currentOrder.refundStatus === 'full_refunded') throw new Error('退款处理中或已全额退款的订单不可新增评价')
         if (currentOrder.reviewedAt) throw new Error('该订单已评价')
         let docCheck = null
         try {
@@ -597,10 +600,10 @@ module.exports = function createHandler(context) {
         const { _id, ...reviewData } = review
         await tx.collection('service_reviews').doc(reviewId).set({ data: reviewData })
         await tx.collection('orders').doc(data.orderId).update({ data: { reviewedAt: time, updatedAt: time } })
+        await addPoints(openid, user._id, 10, 'order_review', data.orderId, '评价订单 +10 积分', { applyMultiplier: true, baseDelta: 10, transaction: tx })
       })
       await updateStaffRatingStats(order.staffProfileId, time)
       await appendOrderTimeline(data.orderId, 'reviewed', '宠物主已评价', `${rating}星评价`, 'client')
-      await addPoints(openid, user._id, 10, 'order_review', data.orderId, '评价订单 +10 积分', { applyMultiplier: true, baseDelta: 10 })
       return review
     }
 
@@ -631,7 +634,7 @@ module.exports = function createHandler(context) {
       }
       assertOrderTransition(order.status, ORDER_STATUS.CANCELLED, '订单状态不可取消')
       const quote = getCancelQuoteForOrder(order)
-      if (!quote.canCancel) throw new Error(quote.ruleText)
+      if (!quote.canCancel || quote.needsNegotiation) throw new Error(quote.needsNegotiation ? '指定订单临期取消需平台协商，请联系客服或发起售后' : quote.ruleText)
       if (order.paymentStatus === 'refunding' || (quote.refundAmount > 0 && order.paymentStatus !== 'paid')) throw new Error('订单支付或退款状态已变化，请刷新后重试')
       const time = now()
       const update = { status: 'cancelled', homeSecurityCleanupPending: true, cancelReason: reason || '', refundStatus: quote.refundStatus, refundAmount: quote.refundAmount, canceledAt: time, updatedAt: time }
@@ -644,25 +647,28 @@ module.exports = function createHandler(context) {
           throw new Error('订单支付或退款状态已变化，请刷新后重试')
         }
         const latestQuote = getCancelQuoteForOrder(current)
-        if (!latestQuote.canCancel || latestQuote.refundAmount !== quote.refundAmount ||
+        if (!latestQuote.canCancel || latestQuote.needsNegotiation || latestQuote.refundAmount !== quote.refundAmount ||
             JSON.stringify(current.serviceSessions || []) !== JSON.stringify(order.serviceSessions || [])) {
           throw new Error('服务场次或退款金额已变化，请刷新后重新取消')
         }
-        if (!latestQuote.isMultiDayPartialCancel) return {}
+        const retainedCents = Math.round(Number(current.payAmount || 0) * 100) -
+          Math.round(Number(current.refundedAmount || 0) * 100) - Math.round(latestQuote.refundAmount * 100)
+        if (!latestQuote.isMultiDayPartialCancel && (!current.staffOpenid || retainedCents <= 0)) return {}
         // A terminal gateway failure still leaves the cancelled visits owed to
         // the client. Hold settlement until a replacement refund succeeds.
         const cancellationEarningHoldId = metadata.refundId ? `cancelled_service_${data.orderId}` : ''
         if (current.staffOpenid && typeof ensureStaffEarning === 'function') {
           const existing = (await tx.collection('staff_earnings').where({ orderId: data.orderId }).limit(1).get()).data?.[0]
-          if (!existing) {
+          if (!existing || current.sessionSettlementVersion === 1) {
             await ensureStaffEarning({ ...current, _id: data.orderId }, time, {
-              transaction: tx,
+              transaction: tx, includeUnservedSessions: current.sessionSettlementVersion === 1,
               pendingRefundIds: metadata.refundId ? [metadata.refundId, cancellationEarningHoldId] : [],
-              reason: '多天订单取消剩余服务，按退款流水结算收益'
+              reason: '订单取消，按退款流水结算已履约服务及违约金收益'
             })
           }
         }
         return {
+          ...(current.sessionSettlementVersion === 1 && latestQuote.sessionRefunds ? { cancellationSessionRefunds: latestQuote.sessionRefunds } : {}),
           ...(cancellationEarningHoldId ? { cancellationEarningHoldId, cancellationRefundAmount: latestQuote.refundAmount,
             cancellationRefundTargetAmount: (Math.round(Number(current.refundedAmount || 0) * 100) + Math.round(latestQuote.refundAmount * 100)) / 100 } : {}),
           serviceSessions: (current.serviceSessions || []).map(session =>
@@ -1539,7 +1545,9 @@ module.exports = function createHandler(context) {
         readScopedDocuments('track_logs', { orderId: data.id }, 'recordedAt', 'asc'),
         readScopedDocuments('checkin_logs', { orderId: data.id }, 'createdAt', 'asc')
       ])
-      return { order: toServiceReportOrder(order), tracks: filterTrackPoints(tracks), checkins: checkins.filter(isActiveCheckin) }
+      return { order: toServiceReportOrder(order),
+        tracks: filterTrackPoints(order.historicalStaffView ? tracks.filter(item => matchesHistoricalSession(item, order, openid)) : tracks),
+        checkins: checkins.filter(item => isActiveCheckin(item) && (!order.historicalStaffView || matchesHistoricalSession(item, order, openid))) }
     }
     if (action === 'listPublicCompletedOrders') {
       const serviceType = safeText(data.serviceType).trim()

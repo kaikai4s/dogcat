@@ -334,6 +334,7 @@
   </view>
 
   <view class="bottom-actions">
+    <button class="primary-btn" bindtap="assign" wx:if="{{(detail.order.status === 'paid' || (detail.order.status === 'day_completed' && !detail.order.groupBuyId && !detail.order.activeSessionIndex)) && (adminSuper || adminPermissions.admin_assignOrder)}}">{{detail.order.status === 'day_completed' ? '改派剩余场次' : '派单'}}</button>
     <button class="primary-btn complete-btn" style="background: linear-gradient(135deg, #10b981, #059669);" bindtap="openManualCompleteModal" wx:if="{{(detail.order.status === 'assigned' || detail.order.status === 'on_the_way' || detail.order.status === 'in_service' || detail.order.status === 'day_completed') && (adminSuper || adminPermissions.admin_manualCompleteOrder)}}"><text class="remix-icon ri-checkbox-circle-fill"></text><text>核实完成服务</text></button>
     <button wx:if="{{adminSuper || adminPermissions.admin_updateOrderStatus}}" class="ghost-btn" bindtap="openStatusModal"><text class="remix-icon ri-edit-box-line"></text><text>修改状态</text></button>
     <button wx:if="{{(adminSuper || adminPermissions.admin_refundOrder) && (detail.order.payAmount > 0)}}"  class="ghost-btn refund-btn" bindtap="openRefundModal" ><text class="remix-icon ri-refund-2-line"></text><text>手动退款</text></button>
@@ -404,7 +405,8 @@
         <view class="muted">客户支付：¥{{detail.order.payAmount}}（保持不变，无需客户补款）</view>
       </view>
       <view class="form-section">
-        <view class="form-label">宠托师可获收益 (加价补贴)</view>
+        <view class="form-label">{{urgentRemainingOnly ? '剩余全部场次宠托师收益（不含已完成场次）' : '宠托师可获收益 (加价补贴)'}}</view>
+        <view class="muted" wx:if="{{urgentRemainingOnly}}">仅重新调度未开始场次；已完成场次的人员、证据及收益保持不变。改时仅调整下一待服务场次。</view>
         <input type="digit" placeholder="输入宠托师收益（例如 80）" value="{{urgentStaffRewardInput}}" bindinput="inputUrgentReward" />
         <view class="muted" style="font-size: 22rpx; margin-top: 6rpx; color: #ea580c;">* 平台加价补贴，激励宠托师加急抢单。客户支付金额不受影响。</view>
 

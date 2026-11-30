@@ -3,7 +3,7 @@ const { WECHAT_MIN_TRANSFER_CENTS } = require('../utils/wechatTransferLimits')
 
 module.exports = function createService({ db, crypto, now, safeText, refreshStaffEarnings,
   getSystemSettings, getWechatTransferConfig, createWithdrawRequest, settleWithdrawal,
-  submitWechatWithdrawalTransfer, queryWechatWithdrawalTransfer }) {
+  submitWechatWithdrawalTransfer, queryWechatWithdrawalTransfer, getStaffDebt, assertStaffDebtCleared }) {
   const cents = value => {
     const amount = Number(value)
     const result = Math.round(amount * 100)
@@ -37,6 +37,8 @@ module.exports = function createService({ db, crypto, now, safeText, refreshStaf
       maxFen = Math.min(maxFen, cents(config.transferMaxAmount))
       if (!maxFen) throw new Error('商家微信转账单笔限额配置无效')
     } catch (error) { unavailableReason = error.message }
+    const debtAmount = await getStaffDebt(profile.openid)
+    if (debtAmount > 0) unavailableReason = `尚有待追回收益 ¥${debtAmount.toFixed(2)}，暂不可结清`
     const groups = []
     for (const earning of eligible) {
       const amount = cents(earning.amount)
@@ -69,11 +71,11 @@ module.exports = function createService({ db, crypto, now, safeText, refreshStaf
       ? (await readDocuments(db, db.command, 'withdraw_requests', { staffOpenid: profile.openid }))
         .some(row => ['pending', 'approved', 'processing', 'transferring', 'transfer_failed'].includes(row.status))
       : false
-    const canSettleManualTail = summary.available > 0 && summary.available < WECHAT_MIN_TRANSFER_CENTS &&
+    const canSettleManualTail = debtAmount === 0 && summary.available > 0 && summary.available < WECHAT_MIN_TRANSFER_CENTS &&
       summary.pending === 0 && summary.frozen === 0 && summary.withdrawing === 0 && !unresolvedWithdrawals
     return { staffProfileId, staffOpenid: profile.openid, staffName: profile.realName || '宠托师',
       ...Object.fromEntries(Object.entries(summary).map(([key, amount]) => [key, amount / 100])),
-      batchCount: groups.length, maxAmount: maxFen / 100, unavailableReason,
+      debtAmount, batchCount: groups.length, maxAmount: maxFen / 100, unavailableReason,
       canSettle: summary.available > 0 && !unavailableReason, canSettleManualTail,
       manualTailUnavailableReason: canSettleManualTail ? '' : '仅可人工结清不足 ¥0.10 的全部尾款，请先处理待结算、冻结及在途提现', groups }
   }
@@ -101,6 +103,7 @@ module.exports = function createService({ db, crypto, now, safeText, refreshStaf
         if (previous) return validateExisting(previous)
         const profile = (await tx.collection('staff_profiles').doc(staffProfileId).get()).data
         if (!profile?.openid || profile.openid !== preview.staffOpenid) throw reviewError('宠托师资料已变化，请重新核对')
+        await assertStaffDebtCleared(tx, profile.openid)
         const rows = await readDocuments(tx, db.command, 'staff_earnings', { staffOpenid: profile.openid })
         const earnings = []
         let total = 0

@@ -663,15 +663,9 @@ Page({
     this.setData({ acceptingRiskOrder: true, acceptingOrderId: orderId })
     showLoading({ title: riskConfirmed ? '正在接单...' : '正在抢单...', mask: true })
 
-    // 获取实时位置用于抢单验证
-    wx.getLocation({
-      type: 'gcj02',
-      success: (res) => {
-        const doAccept = () => callFunction('staff', 'acceptOrder', {
+    const doAccept = () => callFunction('staff', 'acceptOrder', {
           orderId,
-          riskConfirmed: riskConfirmed === true,
-          currentLatitude: res.latitude,
-          currentLongitude: res.longitude
+          riskConfirmed: riskConfirmed === true
         })
           .then(() => {
             hideLoading()
@@ -705,15 +699,7 @@ Page({
             showError(error)
           })
 
-        doAccept()
-      },
-      fail: (err) => {
-        hideLoading()
-        this._isAccepting = false
-        this.setData({ acceptingRiskOrder: false, acceptingOrderId: '' })
-        showError(new Error('请允许获取位置信息后再抢单'))
-      }
-    })
+    doAccept()
   },
 
   continueAcceptRisk() {

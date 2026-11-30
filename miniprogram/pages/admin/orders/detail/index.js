@@ -300,6 +300,10 @@ Page({
     copyText(orderNo, { successTitle: '订单号已复制', emptyTitle: '暂无订单号' })
   },
 
+  assign() {
+    wx.navigateTo({ url: '/pages/admin/orders/assign/index?id=' + this.data.id })
+  },
+
   evidence() {
     wx.navigateTo({ url: '/pages/admin/evidence/detail/index?id=' + this.data.id })
   },
@@ -466,14 +470,18 @@ Page({
       wx.showToast({ title: '拼单需要整团调整，不能单户转加急', icon: 'none' })
       return
     }
-    if (order.status === 'day_completed' || Number(order.lastCompletedSessionIndex || 0) > 0 ||
-        (order.serviceSessions || []).some(session => ['completed','in_service','cancelled'].includes(session.status))) {
-      wx.showToast({ title: '已有履约或取消场次，无法整单转加急', icon: 'none' })
+    const sessions = order.serviceSessions || []
+    const remaining = sessions.filter(session => !['completed', 'cancelled'].includes(session.status))
+    if (order.activeSessionIndex || sessions.some(session => session.status === 'in_service') || (sessions.length && !remaining.length) || (order.status === 'day_completed' && !sessions.length)) {
+      wx.showToast({ title: '存在进行中场次或已无待服务场次，无法转加急', icon: 'none' })
       return
     }
-    const defaultReward = order.urgentStaffReward || Math.round(Number(order.payAmount || 60) * 0.7 * 100) / 100
+    const remainingOnly = sessions.some(session => session.status === 'completed')
+    const remainingRatio = sessions.length ? remaining.length / sessions.length : 1
+    const defaultReward = order.urgentRewardRemainingOnly ? order.urgentStaffReward
+      : Math.round(Number(order.urgentStaffReward || Number(order.payAmount || 60) * 0.7) * remainingRatio * 100) / 100
     const durationMinutes = Number(order.durationMinutes || 60) || 60
-    const initialTimes = computeInitialUrgentTime(order, durationMinutes)
+    const initialTimes = computeInitialUrgentTime(remainingOnly ? { ...order, startTime: remaining[0].startTime, endTime: remaining[0].endTime } : order, durationMinutes)
 
     const [startDate = '', startTimeClock = ''] = (initialTimes.startTime || '').split(' ')
     const [endDate = '', endTimeClock = ''] = (initialTimes.endTime || '').split(' ')
@@ -487,6 +495,7 @@ Page({
 
     this.setData({
       showUrgentModal: true,
+      urgentRemainingOnly: remainingOnly,
       urgentStaffRewardInput: String(defaultReward),
       urgentStartTimeInput: initialTimes.startTime,
       urgentEndTimeInput: initialTimes.endTime,

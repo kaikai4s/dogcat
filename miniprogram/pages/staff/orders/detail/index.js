@@ -35,7 +35,7 @@ Page({
     callFunction('order', 'getOrderDetail', { id: this.data.id, role: 'staff' })
       .then((order) => {
         let displayOrder = withOrderText(order)
-        if (displayOrder && (displayOrder.status === 'paid' || !displayOrder.staffOpenid)) {
+        if (displayOrder && !displayOrder.historicalStaffView && (displayOrder.status === 'paid' || !displayOrder.staffOpenid)) {
           displayOrder = {
             ...displayOrder,
             addressDetail: '接单后可见',
@@ -123,9 +123,7 @@ Page({
   submitAcceptOrder(riskConfirmed) {
     if (this.data.acceptingRiskOrder) return
     this.setData({ acceptingRiskOrder: true })
-    const doAccept = () => new Promise((resolve, reject) => wx.getLocation({ type: 'gcj02', success: resolve, fail: () => reject(new Error('请允许获取实时位置后再接单')) }))
-      .then(location => callFunction('staff', 'acceptOrder', { orderId: this.data.id, riskConfirmed: riskConfirmed === true,
-        currentLatitude: location.latitude, currentLongitude: location.longitude }))
+    const doAccept = () => callFunction('staff', 'acceptOrder', { orderId: this.data.id, riskConfirmed: riskConfirmed === true })
       .then(() => {
         wx.showToast({ title: '接单成功' })
         this.closeAcceptRiskModal()

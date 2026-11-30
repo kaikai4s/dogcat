@@ -93,7 +93,7 @@
       </view>
       <view class="muted" wx:if="{{item.profitError}}">{{item.profitError}}，收益暂不估算</view>
     </view>
-    <button class="primary-btn mini-assign-btn" wx:if="{{(item.status === 'paid') && (adminSuper || adminPermissions.admin_assignOrder)}}" size="mini" data-id="{{item._id}}" bindtap="assign"><text class="remix-icon ri-user-shared-line"></text><text>派单</text></button>
+    <button class="primary-btn mini-assign-btn" wx:if="{{(item.status === 'paid' || (item.status === 'day_completed' && !item.groupBuyId && !item.activeSessionIndex)) && (adminSuper || adminPermissions.admin_assignOrder)}}" size="mini" data-id="{{item._id}}" bindtap="assign"><text class="remix-icon ri-user-shared-line"></text><text>派单</text></button>
   </view>
 
   <button class="ghost-btn load-more-btn" wx:if="{{hasMore}}" loading="{{loading}}" disabled="{{loading}}" bindtap="loadMore">{{loading ? '加载中...' : '加载更多'}}</button>

@@ -1,5 +1,6 @@
 const { pointTime, isGoodTrackPoint, isPlausibleStep, filterTrackPoints } = require('../utils/trackQuality')
 const crypto = require('crypto')
+const { matchesHistoricalSession } = require('../utils/checkinVisit')
 
 module.exports = function createHandler(context) {
   const {
@@ -99,8 +100,9 @@ module.exports = function createHandler(context) {
       })
     }
     if (action === 'getOrderTracks') {
-      await getOrderForAccess(openid, data.orderId)
-      return filterTrackPoints(await readScopedDocuments('track_logs', { orderId: data.orderId }, 'recordedAt', 'asc'))
+      const { order } = await getOrderForAccess(openid, data.orderId, { allowHistorical: true })
+      const tracks = await readScopedDocuments('track_logs', { orderId: data.orderId }, 'recordedAt', 'asc')
+      return filterTrackPoints(order.historicalStaffView ? tracks.filter(item => matchesHistoricalSession(item, order, openid)) : tracks)
     }
     throw new Error('未知 track 操作')
   }

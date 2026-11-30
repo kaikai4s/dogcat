@@ -483,6 +483,7 @@ test('republishOrderAsUrgent blocks republishing if staff has already started ch
         _id: 'order_checkin_1',
         orderNo: 'O20260922004',
         status: 'assigned',
+        paymentStatus: 'paid',
         staffOpenid: 'openid_staff',
         payAmount: 80
       }
@@ -529,6 +530,7 @@ test('republishOrderAsUrgent blocks republishing on concurrent status update via
         _id: 'order_concurrent_1',
         orderNo: 'O20260922005',
         status: 'assigned',
+        paymentStatus: 'paid',
         staffOpenid: 'openid_staff',
         payAmount: 80
       }
@@ -597,6 +599,7 @@ test('republishOrderAsUrgent strictly enforces startTime logic: not in past and 
         _id: 'order_time_check_1',
         orderNo: 'O20260928001',
         status: 'assigned',
+        paymentStatus: 'paid',
         staffOpenid: 'openid_staff',
         payAmount: 60,
         startTime: '2026-09-28 09:00',

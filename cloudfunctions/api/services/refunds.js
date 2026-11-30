@@ -1,10 +1,12 @@
 const { getOrderRefundState } = require('../utils/orderRefundState')
+const { getOrderSessionPricing } = require('../utils/orderSessionPricing')
+const { allocateCents, sessionRefundTotals } = require('../utils/orderSessionSettlement')
 const { shouldRestoreMallRefundStock } = require('../utils/mallRefundStock')
 const { toTimeValue } = require('../utils/time')
 
 module.exports = function createService({ db, crypto, now, getPayableOrder, getSystemSettings,
   assertPaymentModeAllowed, getWechatPayConfig, wechatPayRequest, sanitizeWechatPayload, amountYuanToFen, createRefundNo, restoreOrderCoupon,
-  adjustStaffEarningsForRefund,
+  adjustStaffEarningsForRefund, revokeOrderCompletionRewards,
   enqueueOrderNotification, notifyOrder, destroyOrderHomeSecuritySecrets,
   normalizeMallProduct, getSkuById }) {
   const inventory = require('./mallRefundInventory')({ db, now, normalizeMallProduct, getSkuById })
@@ -80,6 +82,19 @@ module.exports = function createService({ db, crypto, now, getPayableOrder, getS
       const total = amountYuanToFen(current.payAmount)
       if (!Number.isSafeInteger(reserved + requested) || reserved + requested > total) throw new Error('退款金额不能超过可退金额上限')
       if (options.cancelStatus && (current.status !== order.status || current.staffOpenid !== order.staffOpenid)) throw new Error('订单状态已变化，请刷新后重新取消')
+      let sessionRefunds
+      if (current.sessionSettlementVersion === 1) {
+        const pricing = getOrderSessionPricing(current)
+        const reservedBySession = sessionRefundTotals(current, rows.filter(row => ['processing', 'success'].includes(row.status)).map(row => ({ ...row, status: 'success' })))
+        const capacities = pricing.map(row => Math.max(0, Math.round(row.payAmount * 100) - (reservedBySession.get(Number(row.index)) || 0)))
+        const cancellationAllocation = cancellationPatch.cancellationSessionRefunds || current.cancellationSessionRefunds
+        const weights = capacities.map((value, index) => source === 'client_cancel' && cancellationAllocation
+          ? Math.min(value, Math.round(Number(cancellationAllocation.find(row => Number(row.index) === Number(pricing[index].index))?.amount || 0) * 100))
+          : source === 'client_cancel' && current.serviceSessions[index].status === 'completed' ? 0 : value)
+        if (requested > weights.reduce((a, b) => a + b, 0)) throw new Error('剩余场次可退金额已变化，请核对原退款记录')
+        const allocated = allocateCents(requested, weights)
+        sessionRefunds = pricing.map((row, index) => ({ index: row.index, amount: allocated[index] / 100 }))
+      }
       const time = now()
       const cancellationHoldId = cancellationPatch.cancellationEarningHoldId || current.cancellationEarningHoldId
       const cancellationRefundTarget = cancellationPatch.cancellationRefundTargetAmount ?? current.cancellationRefundTargetAmount ??
@@ -89,6 +104,7 @@ module.exports = function createService({ db, crypto, now, getPayableOrder, getS
         paymentNo: current.paymentNo || '', wxTransactionId: current.wxTransactionId || '', refundNo: createRefundNo(),
         openid: current.clientOpenid || '', amount: Number(current.payAmount), refundAmount: requested / 100,
         reason: reason || '', source, operatorOpenid, clientRequestId: requestId, status: 'processing',
+        ...(sessionRefunds ? { sessionRefunds } : {}),
         channel: refundChannel, earningsAccountingVersion: 2, earningsApplied: false, requestedAt: time, createdAt: time, updatedAt: time }
       await tx.collection('refunds').doc(id).set({ data: value })
       await tx.collection(resolved.collectionName).doc(order._id).update({ data: {
@@ -255,6 +271,7 @@ module.exports = function createService({ db, crypto, now, getPayableOrder, getS
         refundStatus = 'failed'
       }
       const isMallOrder = resolved.collectionName === 'mall_orders' || order.orderType === 'mall'
+      if (status === 'success' && full && !isMallOrder) await revokeOrderCompletionRewards(order, tx)
       let shouldRestoreStock = false
       if (status === 'success' && full && isMallOrder && shouldRestoreMallRefundStock(order)) {
         shouldRestoreStock = true

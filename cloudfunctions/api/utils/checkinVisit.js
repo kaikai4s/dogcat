@@ -47,4 +47,16 @@ function assertCompletionSnapshot(current, expected) {
   assertServiceVisit(current, expected)
 }
 
-module.exports = { serviceVisit, sanitizationVisit, checkinMatchesVisit, assertServiceVisit, assertCompletionSnapshot }
+function matchesHistoricalSession(item, order, openid) {
+  if (item.staffOpenid !== openid) return false
+  return (order.serviceSessions || []).some(session => {
+    if (session.status !== 'completed' || session.staffOpenid !== openid) return false
+    if (item.serviceSessionIndex != null) return Number(item.serviceSessionIndex) === Number(session.index)
+    const start = toTimeValue(session.startedAt)
+    const finish = toTimeValue(session.finishedAt)
+    const recorded = toTimeValue(item.recordedAt || item.serverTime || item.createdAt)
+    return start > 0 && finish >= start && recorded >= start && recorded <= finish
+  })
+}
+
+module.exports = { serviceVisit, sanitizationVisit, checkinMatchesVisit, assertServiceVisit, assertCompletionSnapshot, matchesHistoricalSession }

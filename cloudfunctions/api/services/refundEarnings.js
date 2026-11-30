@@ -1,6 +1,8 @@
 const { readDocuments, readOptionalDocument } = require('../utils/documentPages')
+const { getOrderSessionPricing } = require('../utils/orderSessionPricing')
+const { sessionRefundTotals } = require('../utils/orderSessionSettlement')
 
-module.exports = function createService({ db, now, parseDateValue, releaseWechatTransferQuota }) {
+module.exports = function createService({ db, now, parseDateValue, releaseWechatTransferQuota, lockStaffFunds }) {
   function cents(value) {
     const amount = Number(value)
     const result = Math.round(amount * 100)
@@ -60,6 +62,9 @@ module.exports = function createService({ db, now, parseDateValue, releaseWechat
       // Read inside the same transaction; database failures must abort reservation/settlement.
       const earnings = await readDocuments(tx, db.command, 'staff_earnings', { orderId }, 51)
       if (earnings.length > 50) throw new Error('订单收益记录超过50笔，请人工核对')
+      for (const openid of [...new Set(earnings.map(row => row.staffOpenid))].sort()) {
+        await lockStaffFunds(tx, openid)
+      }
       const refundCents = cents(refundAmount)
       const payCents = cents(totalPayAmount)
       if (!refundCents || !payCents || refundCents > payCents) throw new Error('退款收益金额异常')
@@ -69,6 +74,15 @@ module.exports = function createService({ db, now, parseDateValue, releaseWechat
       // Round cumulative totals, then take their difference so installments and
       // refunds settled concurrently have the same result as a single refund.
       const proportionalDeduction = (base, part) => Number((BigInt(base) * BigInt(part) + BigInt(payCents) / 2n) / BigInt(payCents))
+      let sessionTotals, previousSessionTotals, sessionPrices
+      if (phase === 'success' && earnings.some(row => row.sessionIndex)) {
+        const order = await readOptionalDocument(tx, 'orders', orderId)
+        if (!order || order.sessionSettlementVersion !== 1) throw new Error('场次结算订单凭证缺失')
+        const refunds = await readDocuments(tx, db.command, 'refunds', { orderId })
+        sessionTotals = sessionRefundTotals(order, refunds)
+        previousSessionTotals = sessionRefundTotals(order, refunds.filter(row => row._id !== refundId))
+        sessionPrices = new Map(getOrderSessionPricing(order).map(row => [Number(row.index), Math.round(row.payAmount * 100)]))
+      }
       const released = new Map()
       const results = []
       for (const original of earnings) {
@@ -90,14 +104,22 @@ module.exports = function createService({ db, now, parseDateValue, releaseWechat
         }
         const amount = cents(earning.amount)
         const base = cents(earning.originalAmount ?? earning.amount)
-        const full = cumulativeCents === payCents
+        const sessionPay = earning.sessionIndex ? sessionPrices.get(Number(earning.sessionIndex)) : null
+        const sessionRefund = earning.sessionIndex ? sessionTotals.get(Number(earning.sessionIndex)) || 0 : 0
+        const previousSessionRefund = earning.sessionIndex ? previousSessionTotals.get(Number(earning.sessionIndex)) || 0 : 0
+        const full = earning.sessionIndex ? sessionPay > 0 && sessionRefund === sessionPay : cumulativeCents === payCents
+        const deductionForBase = value => earning.sessionIndex
+          ? sessionPay > 0 ? Number((BigInt(value) * BigInt(sessionRefund) + BigInt(sessionPay) / 2n) / BigInt(sessionPay)) -
+            Number((BigInt(value) * BigInt(previousSessionRefund) + BigInt(sessionPay) / 2n) / BigInt(sessionPay)) : 0
+          : proportionalDeduction(value, cumulativeCents) - proportionalDeduction(value, previousCents)
         // Partial manual redemptions leave the unpaid amount on this original
         // order ledger. Refunds consume it first, then track already-paid debt.
-        const redeemed = cents(earning.redeemedAmount || 0)
+        const redeemed = cents(earning.redeemedAmount || 0) + cents(earning.debtOffsetAmount || 0)
+        const repaidDebt = cents(earning.overpaidDebtRepaidAmount || 0)
         if (redeemed > 0) {
           const priorDebt = cents(earning.overpaidDebtAmount || 0)
-          const deduction = Math.min(Math.max(0, amount + redeemed - priorDebt), full ? amount + redeemed :
-            proportionalDeduction(base, cumulativeCents) - proportionalDeduction(base, previousCents))
+          const deduction = Math.min(Math.max(0, amount + redeemed - priorDebt - repaidDebt), full ? amount + redeemed :
+            deductionForBase(base))
           const unpaidDeduction = earning.status === 'withdrawn' ? 0 : Math.min(amount, deduction)
           const debt = priorDebt + deduction - unpaidDeduction
           const time = now()
@@ -117,8 +139,8 @@ module.exports = function createService({ db, now, parseDateValue, releaseWechat
           continue
         }
         const priorDebt = earning.status === 'withdrawn' ? cents(earning.overpaidDebtAmount || 0) : 0
-        const deduction = Math.min(Math.max(0, amount - priorDebt), full ? amount :
-          proportionalDeduction(base, cumulativeCents) - proportionalDeduction(base, previousCents))
+        const deduction = Math.min(Math.max(0, amount - priorDebt - repaidDebt), full ? amount :
+          deductionForBase(base))
         const time = now()
         const patch = { pendingRefundIds: remainingHolds, updatedAt: time }
         let action

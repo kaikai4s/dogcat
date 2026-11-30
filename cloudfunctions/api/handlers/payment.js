@@ -108,9 +108,21 @@ module.exports = function createHandler(context) {
       if (settings.payment.mode === 'mock') return { mock: true, orderId: data.orderId, paymentNo: payment.paymentNo, amount: payment.amount, message: '当前为模拟支付模式' }
 
       const config = getWechatPayConfig(settings)
+      const validatePrepay = async (prepayId, gatewayPatch = {}) => db.runTransaction(async tx => {
+        const current = (await tx.collection(collectionName).doc(data.orderId).get()).data
+        const fresh = (await tx.collection('payments').doc(payment._id).get()).data
+        if (!current || current.status !== 'pending_pay' || current.paymentStatus !== 'paying' ||
+            current.paymentNo !== payment.paymentNo || !fresh || fresh.status !== 'pending' || fresh.paymentNo !== payment.paymentNo) {
+          throw new Error('订单已取消或支付状态已变化，请刷新后重试')
+        }
+        await tx.collection('payments').doc(payment._id).update({ data: { ...gatewayPatch, prepayId, updatedAt: now() } })
+      })
       const PREPAY_TTL_MS = 90 * 60 * 1000
       const isPrepayExpired = payment.updatedAt && (Date.now() - new Date(payment.updatedAt).getTime() > PREPAY_TTL_MS)
-      if (payment.prepayId && !isPrepayExpired) return { mock: false, orderId: data.orderId, paymentNo: payment.paymentNo, amount: payment.amount, payParams: buildMiniProgramPayParams(payment.prepayId, config) }
+      if (payment.prepayId && !isPrepayExpired) {
+        await validatePrepay(payment.prepayId)
+        return { mock: false, orderId: data.orderId, paymentNo: payment.paymentNo, amount: payment.amount, payParams: buildMiniProgramPayParams(payment.prepayId, config) }
+      }
       const requestBody = {
         appid: config.appId,
         mchid: config.mchId,
@@ -126,7 +138,14 @@ module.exports = function createHandler(context) {
       try {
         const response = await wechatPayRequest('POST', '/v3/pay/transactions/jsapi', requestBody, config)
         if (!response.prepay_id) throw new Error('微信支付未返回 prepay_id')
-        await db.collection('payments').doc(payment._id).update({ data: { channel: 'wechat', prepayId: response.prepay_id, rawRequest: sanitizeWechatPayload(requestBody), rawResponse: sanitizeWechatPayload(response), updatedAt: now() } })
+        try {
+          await validatePrepay(response.prepay_id, { channel: 'wechat', rawRequest: sanitizeWechatPayload(requestBody), rawResponse: sanitizeWechatPayload(response) })
+        } catch (error) {
+          // A late gateway response must never issue payment parameters for a cancelled order.
+          await wechatPayRequest('POST', `/v3/pay/transactions/out-trade-no/${encodeURIComponent(payment.paymentNo)}/close`, { mchid: config.mchId }, config)
+            .catch(closeError => console.error('[late-prepay-close]', { orderId: data.orderId, message: closeError.message }))
+          throw error
+        }
         await appendPaymentEvent('prepay_created', { orderId: data.orderId, paymentNo: payment.paymentNo, status: 'pending', detail: { channel: 'wechat', amount: payment.amount } })
         return { mock: false, orderId: data.orderId, paymentNo: payment.paymentNo, amount: payment.amount, payParams: buildMiniProgramPayParams(response.prepay_id, config) }
       } catch (error) {

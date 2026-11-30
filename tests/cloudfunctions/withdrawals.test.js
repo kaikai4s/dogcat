@@ -11,6 +11,7 @@ function setup(count = 2) {
   })
   const service = createService({
     db, crypto: require('node:crypto'), ...validation,
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db, crypto: require('node:crypto'), now: () => new Date() }),
     findByClientRequestId: async () => null,
     getUser: async () => ({}), refreshStaffEarnings: async () => {},
     getSystemSettings: async () => ({ settlement: { minWithdrawAmount: 10 } }), now: () => new Date()
@@ -42,6 +43,7 @@ test('withdrawal rules expose the configured minimum and the user-facing timing 
   const { db } = setup()
   const service = createService({
     db, crypto: require('node:crypto'), ...validation,
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db, crypto: require('node:crypto'), now: () => new Date() }),
     findByClientRequestId: async () => null,
     getUser: async () => ({}), refreshStaffEarnings: async () => {},
     getSystemSettings: async () => ({ settlement: { minWithdrawAmount: 18, settlementDelayDays: 2 } }), now: () => new Date()
@@ -214,6 +216,7 @@ test('mock payment earnings cannot be withdrawn and are excluded from withdrawal
   })
   const service1 = createService({
     db: db1, crypto: require('node:crypto'), ...validation,
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db: db1, crypto: require('node:crypto'), now: () => new Date() }),
     findByClientRequestId: async () => null,
     getUser: async () => ({}), refreshStaffEarnings: async () => {},
     getSystemSettings: async () => ({ settlement: { minWithdrawAmount: 10 } }), now: () => new Date()
@@ -234,6 +237,7 @@ test('mock payment earnings cannot be withdrawn and are excluded from withdrawal
   })
   const service2 = createService({
     db: db2, crypto: require('node:crypto'), ...validation,
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db: db2, crypto: require('node:crypto'), now: () => new Date() }),
     findByClientRequestId: async () => null,
     getUser: async () => ({}), refreshStaffEarnings: async () => {},
     getSystemSettings: async () => ({ settlement: { minWithdrawAmount: 10 } }), now: () => new Date()
@@ -253,6 +257,7 @@ test('mock payment earnings cannot be withdrawn and are excluded from withdrawal
   })
   const service3 = createService({
     db: db3, crypto: require('node:crypto'), ...validation,
+    ...require('../../cloudfunctions/api/services/staffDebt')({ db: db3, crypto: require('node:crypto'), now: () => new Date() }),
     findByClientRequestId: async () => null,
     getUser: async () => ({}), refreshStaffEarnings: async () => {},
     getSystemSettings: async () => ({ settlement: { minWithdrawAmount: 10 } }), now: () => new Date()

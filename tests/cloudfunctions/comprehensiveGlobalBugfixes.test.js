@@ -114,6 +114,7 @@ test('global bugfixes: requestStaffDepositRefund falls back to profile.userId an
 
   const staffFunds = staffFundsFactory({
     db: mockDb,
+    assertStaffDebtCleared: async () => {},
     crypto,
     now: () => new Date('2026-10-27T12:00:00Z'),
     safeText: (t) => String(t || '')
@@ -195,7 +196,7 @@ test('global bugfixes: exitCheck intercepts pending_staff_confirm, service_suspe
             })
           })
         }
-        const service = staffFundsFactory({ db: txDb, crypto, now: () => new Date(), safeText: t => String(t || '') })
+        const service = staffFundsFactory({ db: txDb, crypto, assertStaffDebtCleared: async () => {}, now: () => new Date(), safeText: t => String(t || '') })
         await service.requestStaffDepositRefund('staff_1', 'dep_1', '退保')
       },
       /尚有未完成订单，暂不可退出退款/

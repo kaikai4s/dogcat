@@ -137,14 +137,15 @@ module.exports = function createService({
     if (!serviceTypes.length) throw new Error('请选择服务项目')
     validateVisitFeeServices(serviceTypes)
     const pets = Array.isArray(pet) ? pet : (pet ? [pet] : [])
-    const primaryPet = pets[0] || null
     const petCount = pets.length || normalizePetIds(data).length
     const dogCount = pets.filter(isDogPet).length
-    const staffPriceLevel = await resolveStaffPriceLevel(data)
+    const staffPriceLevel = options.staffPriceLevel || await resolveStaffPriceLevel(data)
     const isInternPrice = staffPriceLevel === 'intern'
     const catalog = await listServicePrices(false)
     const catalogMap = catalog.reduce((map, item) => ({ ...map, [item.key]: item }), {})
-    const weight = Number((primaryPet && primaryPet.weight) || data.weight || 0)
+    const weight = pets.length
+      ? Math.max(0, ...pets.filter(isDogPet).map(pet => Number(pet.weight) || 0))
+      : Math.max(0, Number(data.weight) || 0)
     const petDurationResult = normalizePetServiceDurations(data, pets, serviceTypes, catalogMap, isInternPrice)
     const durationMinutes = petDurationResult.totalTimedMinutes || Number(data.durationMinutes || 60)
     if (!Number.isFinite(durationMinutes) || durationMinutes < 30 || durationMinutes > 240) throw new Error('服务时长不正确')
@@ -307,6 +308,11 @@ module.exports = function createService({
       priceItems,
       surchargeItems: surchargePriceItems,
       priceSnapshot: { services: priceItems, unitServices: unitPriceItems, extraPetItems: unitExtraPetItems, timedExtraItems: unitTimedExtraItems, surchargeItems: surchargePriceItems, petServiceDurations: petDurationResult.durations, durationMinutes, sessionCount, sessions, weight, petCount, dogCount, staffPriceLevel, staffLevelText: isInternPrice ? '实习宠托师' : '认证宠托师', originalAmount: amount, discountAmount: 0, payAmount: amount }
+    }
+    if (isInternPrice) {
+      const certified = await calcOrderPricing(data, pets, { staffPriceLevel: 'certified' })
+      basePricing.priceSnapshot.certifiedAmount = certified.amount
+      basePricing.priceSnapshot.certifiedSessionPricing = certified.priceSnapshot.sessionPricing
     }
     const openid = options.openid || ''
     if (!openid) return freezeOrderSessionPricing(basePricing)

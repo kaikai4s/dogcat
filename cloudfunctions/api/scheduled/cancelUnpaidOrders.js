@@ -20,7 +20,7 @@ module.exports = function createHelpers(context) {
     try {
       response = await wechatPayRequest('GET', `${path}?mchid=${encodeURIComponent(config.mchId)}`, null, config)
     } catch (error) {
-      if (error.code === 'ORDER_NOT_EXIST' && requireExpired) return true
+      if (error.code === 'ORDER_NOT_EXIST') return true
       throw error
     }
     if (response.trade_state === 'SUCCESS') {

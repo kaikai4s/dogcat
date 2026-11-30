@@ -1,7 +1,7 @@
 const { readDocuments, readOptionalDocument } = require('../utils/documentPages')
 const { readManualRedemption } = require('../utils/staffEarningsMode')
 
-module.exports = function createService({ db, crypto, now, safeText, getSystemSettings, refreshStaffEarnings, checkImageSecurity, checkTextSecurity }) {
+module.exports = function createService({ db, crypto, now, safeText, getSystemSettings, refreshStaffEarnings, checkImageSecurity, checkTextSecurity, assertStaffDebtCleared, getStaffDebt }) {
   const maxEarnings = 50
   const reviewError = message => Object.assign(new Error(message), { code: 'STAFF_REDEMPTION_REVIEW_REQUIRED' })
   function cents(value) {
@@ -39,8 +39,10 @@ module.exports = function createService({ db, crypto, now, safeText, getSystemSe
       if (row.status === 'pending') pending += cents(row.amount)
       redeemed += cents(row.redeemedAmount || 0)
     }
-    return { staffProfileId, staffName: profile.realName || '宠托师', enabled,
-      available: available / 100, maxRedemptionAmount: maxRedemption / 100,
+    const debtAmount = await getStaffDebt(profile.openid)
+    return { staffProfileId, staffName: profile.realName || '宠托师', enabled, debtAmount,
+      unavailableReason: debtAmount > 0 ? `尚有待追回收益 ¥${debtAmount.toFixed(2)}，暂不可兑换` : '',
+      available: available / 100, maxRedemptionAmount: debtAmount > 0 ? 0 : maxRedemption / 100,
       pending: pending / 100, estimated: (available + pending) / 100, redeemed: redeemed / 100 }
   }
 
@@ -79,6 +81,7 @@ module.exports = function createService({ db, crypto, now, safeText, getSystemSe
         if (!await readManualRedemption(tx, settings)) throw reviewError('收益方式已变更，请刷新后重试')
         const current = await readOptionalDocument(tx, 'staff_profiles', staffProfileId)
         if (!current?.openid || current.openid !== profile.openid) throw reviewError('宠托师资料已变化，请刷新后重试')
+        await assertStaffDebtCleared(tx, current.openid)
         const rows = await readDocuments(tx, db.command, 'staff_earnings', { staffOpenid: current.openid, status: 'available' })
         const allocations = []
         let remaining = amountFen

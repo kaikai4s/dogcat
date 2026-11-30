@@ -40,6 +40,7 @@ const wechatTransferStateText = {
 
 const earningStatusText = {
   redeemed: '已兑换',
+  debt_offset: '已抵扣欠款',
   pending: '待结算', available: '可提现', withdrawing: '提现中', withdrawn: '已提现',
   frozen: '已冻结', deducted: '已扣减', refunded_void: '退款已作废', mock_settled: '模拟收益（不可提现）'
 }
@@ -51,6 +52,8 @@ const depositStatusText = {
 const supplyStatusText = { pending: '待审核', approved: '审核通过，等待打款', rejected: '审核驳回', paid: '已人工确认打款' }
 const financeActionText = {
   staff_earning_redeemed: '宠托师收益已兑换',
+  staff_debt_offset: '收益自动抵扣欠款',
+  staff_price_subsidy: '跨等级履约补贴',
   order_paid: '订单支付', mall_order_paid: '商城订单支付', refund_success: '退款成功',
   withdraw_requested: '申请提现', withdraw_approved: '提现审核通过', withdraw_rejected: '提现已驳回',
   withdraw_paid: '提现已到账', withdraw_transfer_failed: '提现转账失败', withdraw_released: '提现已退回余额',
@@ -97,7 +100,8 @@ function decorateFinanceRecord(item, field) {
     : field === 'refunds' ? formatRefundStatus(status) || '退款状态待核实'
       : enumText(earningStatusText, status, '收益状态待核实')
   return { ...item, amountText: money(item.amount), redeemedAmountText: money(item.redeemedAmount),
-    adjustmentAmountText: money(item.deductedAmount), debtAmountText: money(item.overpaidDebtAmount), statusText,
+    adjustmentAmountText: money(item.deductedAmount), debtAmountText: money(item.overpaidDebtAmount),
+    debtOffsetAmountText: money(item.debtOffsetAmount), debtRepaidAmountText: money(item.overpaidDebtRepaidAmount), statusText,
     channelText: enumText({ wechat: '微信支付', mock: '模拟支付' }, item.channel, '支付渠道待核实') }
 }
 

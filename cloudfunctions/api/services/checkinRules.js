@@ -59,7 +59,7 @@ module.exports = function createService({
       item.orderId === order._id && item.staffOpenid === order.staffOpenid &&
       item.sanitizationVersion === 1 && item.preStart === true && !item.isBackfilled &&
       hasCoordinate(item.latitude, item.longitude) && timestamp > 0 && timestamp <= toTimeValue(reference) &&
-      sanitizationDateKey(item.serverTime) === sanitizationDateKey(reference)
+      toTimeValue(reference) - timestamp <= 15 * 60 * 1000
   }
 
   async function validateSanitizationMedia(fileId, orderId, staffOpenid) {
@@ -87,7 +87,7 @@ module.exports = function createService({
         return item
       } catch (error) {}
     }
-    throw new Error('请先完成本次服务开始前的消毒拍照打卡（须为当天有效照片）')
+    throw new Error('请先完成本次服务开始前的消毒拍照打卡（照片须在开始前15分钟内拍摄）')
   }
 
   function normalizeServiceCheckinRule(rule = {}, validServiceKeys = defaultServicePrices.map((item) => item.key)) {

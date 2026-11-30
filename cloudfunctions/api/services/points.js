@@ -141,11 +141,17 @@ module.exports = function createService({
       const finalDelta = baseDelta > 0
         ? Math.max(Math.round(baseDelta * multiplier), 1)
         : Number(delta || 0)
-      if (finalDelta < 0 && currentPoints + finalDelta < 0) {
+      const currentDebt = Number(latestUser.pointsRewardDebt || 0)
+      const debtOffset = finalDelta > 0 ? Math.min(currentDebt, finalDelta) : 0
+      const debtAdded = finalDelta < 0 && options.rewardRevocation === true ? Math.max(0, -finalDelta - currentPoints) : 0
+      if (finalDelta < 0 && currentPoints + finalDelta < 0 && options.rewardRevocation !== true) {
         throw new Error(`用户当前可用积分不足（当前剩余 ${currentPoints} 分），无法扣除 ${Math.abs(finalDelta)} 积分`)
       }
-      const newPoints = currentPoints + finalDelta
-      const newTotal = finalDelta > 0 ? currentTotal + finalDelta : currentTotal
+      const creditedDelta = finalDelta > 0 ? finalDelta - debtOffset : Math.max(finalDelta, -currentPoints)
+      const newPoints = currentPoints + creditedDelta
+      const newTotal = finalDelta > 0 ? currentTotal + creditedDelta
+        : options.rewardRevocation === true ? Math.max(0, currentTotal - Number(options.totalPointsDeduction || 0)) : currentTotal
+      const rewardDebt = currentDebt - debtOffset + debtAdded
       const levelInfo = calcMemberLevel(newTotal, currentLevels)
       const time = now()
 
@@ -154,7 +160,10 @@ module.exports = function createService({
         data: {
           userId: latestUser._id,
           openid: targetOpenid,
-          delta: finalDelta,
+          delta: creditedDelta,
+          grantedDelta: finalDelta,
+          debtOffset,
+          debtAdded,
           baseDelta,
           multiplier,
           balance: newPoints,
@@ -171,6 +180,7 @@ module.exports = function createService({
       await tx.collection('users').doc(targetUserId).update({
         data: {
           points: newPoints,
+          pointsRewardDebt: rewardDebt,
           totalPoints: newTotal,
           memberLevel: levelInfo.memberLevel,
           memberLevelName: levelInfo.memberLevelName,
@@ -183,7 +193,10 @@ module.exports = function createService({
       })
 
       return {
-        delta: finalDelta,
+        delta: creditedDelta,
+        grantedDelta: finalDelta,
+        debtOffset,
+        debtAdded,
         multiplier,
         balance: newPoints,
         totalPoints: newTotal,

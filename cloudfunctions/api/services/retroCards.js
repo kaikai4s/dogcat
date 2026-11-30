@@ -46,12 +46,17 @@ module.exports = function createService({
         }
         if (existing) return { balance: existing.balance, duplicate: true }
       }
-      const balance = Number(latest.retroCardCount || 0) + amount
+      const current = Number(latest.retroCardCount || 0)
+      const debt = Number(latest.retroCardRewardDebt || 0)
+      const debtOffset = amount > 0 ? Math.min(debt, amount) : 0
+      const debtAdded = amount < 0 && options.rewardRevocation === true ? Math.max(0, -amount - current) : 0
+      const credited = amount > 0 ? amount - debtOffset : options.rewardRevocation === true ? Math.max(amount, -current) : amount
+      const balance = current + credited
       if (!Number.isSafeInteger(balance) || balance < 0) throw new Error('补签卡不足或余额异常')
       const time = now()
-      await tx.collection('users').doc(user._id).update({ data: { retroCardCount: balance, updatedAt: time } })
+      await tx.collection('users').doc(user._id).update({ data: { retroCardCount: balance, retroCardRewardDebt: debt - debtOffset + debtAdded, updatedAt: time } })
       await tx.collection('retro_card_logs').doc(id).set({
-        data: { userId: latest._id, openid, delta: amount, balance, sourceType: sourceType || '', sourceId: sourceId || '', reason: reason || '', createdAt: time }
+        data: { userId: latest._id, openid, delta: credited, grantedDelta: amount, debtOffset, debtAdded, balance, sourceType: sourceType || '', sourceId: sourceId || '', reason: reason || '', createdAt: time }
       })
       return { balance }
     }

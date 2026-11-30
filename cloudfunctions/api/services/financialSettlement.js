@@ -1,7 +1,7 @@
 const { WECHAT_MIN_TRANSFER_CENTS, isAbsentSmallTransfer } = require('../utils/wechatTransferLimits')
 const { withdrawalNotification } = require('./withdrawalNotifications')
 
-module.exports = function createService({ db, now, parseDateValue, safeText, enqueueSubscription, settleUserAssetWithdrawal, markUserAssetPaid, markUserAssetFailed, releaseUserAssetWithdrawal, commitWechatTransferSuccessQuota, releaseWechatTransferQuota }) {
+module.exports = function createService({ db, now, parseDateValue, safeText, enqueueSubscription, settleUserAssetWithdrawal, markUserAssetPaid, markUserAssetFailed, releaseUserAssetWithdrawal, commitWechatTransferSuccessQuota, releaseWechatTransferQuota, assertStaffDebtCleared }) {
   async function optionalDocument(transaction, collectionName, id) {
     try {
       return (await transaction.collection(collectionName).doc(id).get()).data || null
@@ -64,6 +64,8 @@ module.exports = function createService({ db, now, parseDateValue, safeText, enq
       }
       if (request.status !== (paid ? 'approved' : 'pending')) throw new Error(paid ? '仅已审核提现可标记打款' : '当前状态不可审核')
       if (paid && request.payoutChannel === 'wechat_wallet') throw new Error('微信提现单须以微信转账成功结果为准，不能手动标记打款')
+
+      if (target !== 'rejected') await assertStaffDebtCleared(tx, request.staffOpenid)
 
       // 双人复核校验
       let isSameAuditorAndPayer = false

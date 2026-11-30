@@ -261,6 +261,8 @@
       <view class="info-row"><view class="label">{{item.redeemedAmount > 0 ? (item.status === 'withdrawn' ? '已提现部分' : '剩余收益') : '收益'}}</view><view class="price">¥{{item.amountText}}</view></view>
       <view class="info-row" wx:if="{{item.redeemedAmount > 0}}"><view class="label">已兑换部分</view><view class="price">¥{{item.redeemedAmountText}}</view></view>
       <view class="info-row" wx:if="{{item.deductedAmount > 0}}"><view class="label">退款/售后扣减</view><view class="price">-¥{{item.adjustmentAmountText}}</view></view>
+      <view class="info-row" wx:if="{{item.debtOffsetAmount > 0}}"><view class="label">本笔收益抵扣欠款</view><view class="price">¥{{item.debtOffsetAmountText}}</view></view>
+      <view class="info-row" wx:if="{{item.overpaidDebtRepaidAmount > 0}}"><view class="label">已追回收益</view><view class="price">¥{{item.debtRepaidAmountText}}</view></view>
       <view class="info-row" wx:if="{{item.overpaidDebtAmount > 0}}"><view class="label">已发放收益待追回</view><view class="price">¥{{item.debtAmountText}}</view></view>
       <view class="info-row"><view class="label">可提现时间</view><view class="value">{{beijingTime.format(item.availableAt)}}</view></view>
     </view>

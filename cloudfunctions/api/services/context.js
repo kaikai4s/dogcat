@@ -41,6 +41,7 @@ module.exports = function createContext({ cloud, db }) {
   Object.assign(context, require('../services/geography')(context))
   Object.assign(context, require('../services/mapCommunities')(context))
   Object.assign(context, require('../services/incidents')(context))
+  Object.assign(context, require('../services/staffDebt')(context))
   Object.assign(context, require('../services/staffFunds')(context))
   Object.assign(context, require('../services/memberAppearance')(context))
   // Settings and user assets are initialized before membership so invite binding can
@@ -92,6 +93,7 @@ module.exports = function createContext({ cloud, db }) {
   Object.assign(context, require('../services/adminMallNotifications')(context))
   Object.assign(context, require('../services/adminAuditNotifications')(context))
   Object.assign(context, require('../services/paymentSettlement')(context))
+  Object.assign(context, require('../services/orderRewardRevocation')(context))
   Object.assign(context, require('../services/refunds')(context))
   Object.assign(context, require('../services/paymentLifecycle')(context))
   Object.assign(context, require('../services/staffCancellation')(context))

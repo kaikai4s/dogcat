@@ -80,7 +80,15 @@ for (const TZ of ['UTC', 'Asia/Shanghai', 'America/Los_Angeles']) {
       adminOrder.page.data.detail={order:{status:'day_completed',lastCompletedSessionIndex:1}}
       adminOrder.page.openUrgentModal()
       assert.equal(adminOrder.page.data.showUrgentModal,false)
-      assert.match(adminOrder.toasts.at(-1).title,/履约/)
+      assert.match(adminOrder.toasts.at(-1).title,/场次/)
+      adminOrder.page.data.detail={order:{status:'day_completed',lastCompletedSessionIndex:1,payAmount:200,serviceSessions:[
+        {startTime:'2026-12-30T17:30:00Z',endTime:'2026-12-30T18:30:00Z',status:'completed'},
+        {startTime:'2026-12-31T17:30:00Z',endTime:'2026-12-31T18:30:00Z',status:'pending'}
+      ]}}
+      adminOrder.page.openUrgentModal()
+      assert.equal(adminOrder.page.data.showUrgentModal,true)
+      assert.equal(adminOrder.page.data.urgentRemainingOnly,true)
+      assert.equal(adminOrder.page.data.urgentStartTimeClock,'01:30')
       adminOrder.page.data.detail={order:{status:'paid',startTime:'2026-12-31T17:30:00Z',endTime:'2027-01-02T18:30:00Z',serviceSessions:[
         {startTime:'2026-12-31T17:30:00Z',endTime:'2026-12-31T18:30:00Z',status:'pending'}
       ]}}
