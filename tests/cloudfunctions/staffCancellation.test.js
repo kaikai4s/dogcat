@@ -353,6 +353,113 @@ test('direct staff cancellation refunds only the balance after earlier compensat
   assert.equal(s.db.state.refunds.length, 2)
 })
 
+test('designated pending order can be rejected once and its refundable balance is returned', async () => {
+  const s = setup({
+    staffOpenid: '', staffUserId: '', staffProfileId: '', staffName: '',
+    requestedStaffOpenid: 'staff', publishMode: 'direct', status: 'paid',
+    assignedAt: null, payAmount: 100
+  })
+  const request = { orderId: 'o', requestId: 'reject-1' }
+  const [first, concurrentRetry] = await Promise.all([
+    s.service.rejectDirectOrder('staff', request),
+    s.service.rejectDirectOrder('staff', { ...request, requestId: 'retry-after-timeout' })
+  ])
+  assert.deepEqual(first, concurrentRetry)
+  assert.deepEqual(first, await s.service.rejectDirectOrder('staff', { ...request, requestId: 'retry-after-response-loss' }))
+  assert.equal(s.db.state.orders[0].status, 'cancelled')
+  assert.equal(s.db.state.orders[0].staffOpenid, '')
+  assert.equal(s.db.state.orders[0].paymentStatus, 'refunding')
+  assert.equal(s.db.state.refunds.length, 1)
+  assert.equal(s.db.state.refunds[0].refundAmount, 100)
+  assert.equal(s.db.state.refunds[0].source, 'staff_reject_direct')
+  assert.equal(s.db.state.refunds[0].status, 'processing')
+  assert.equal(s.db.state.payment_events.filter(row => row.cancelKind === 'direct_reject').length, 1)
+  assert.deepEqual(s.counts(), { messageCalls: 1, subscriptionCalls: 1 })
+})
+
+test('zero-pay designated rejection restores its coupon atomically and is retry safe', async () => {
+  const s = setup({
+    staffOpenid: '', staffUserId: '', staffProfileId: '', staffName: '',
+    requestedStaffOpenid: 'staff', publishMode: 'direct', status: 'paid',
+    assignedAt: null, payAmount: 0, couponId: 'coupon'
+  })
+  s.db.state.user_coupons = [{ _id: 'coupon', status: 'used', usedOrderId: 'o', validTo: '2099-01-01' }]
+  Object.assign(s.context, require('../../cloudfunctions/api/services/coupons')({
+    ...s.context,
+    safeText: value => String(value || '')
+  }))
+  const request = { orderId: 'o', requestId: 'reject-1' }
+  const results = await Promise.all([
+    s.service.rejectDirectOrder('staff', request),
+    s.service.rejectDirectOrder('staff', { ...request, requestId: 'retry-after-timeout' })
+  ])
+  assert.deepEqual(results[0], results[1])
+  assert.equal(s.db.state.orders[0].status, 'cancelled')
+  assert.equal(s.db.state.orders[0].paymentStatus, 'paid')
+  assert.equal(s.db.state.user_coupons[0].status, 'available')
+  assert.equal(s.db.state.user_coupons[0].usedOrderId, '')
+  assert.equal(s.db.state.refunds.length, 0)
+  assert.equal(s.db.state.payment_events.filter(row => row.cancelKind === 'direct_reject').length, 1)
+  assert.deepEqual(s.counts(), { messageCalls: 1, subscriptionCalls: 1 })
+})
+
+test('designated rejection rejects another sitter and unrelated paid orders', async () => {
+  const wrongStaff = setup({
+    staffOpenid: '', requestedStaffOpenid: 'other', publishMode: 'direct',
+    status: 'paid', assignedAt: null
+  })
+  await assert.rejects(
+    wrongStaff.service.rejectDirectOrder('staff', { orderId: 'o', requestId: 'reject-1' }),
+    /指定宠托师本人/
+  )
+  const openOrder = setup({ staffOpenid: '', requestedStaffOpenid: '', publishMode: 'open', status: 'paid', assignedAt: null })
+  await assert.rejects(
+    openOrder.service.rejectDirectOrder('staff', { orderId: 'o', requestId: 'reject-1' }),
+    /指定宠托师本人/
+  )
+  assert.equal(wrongStaff.db.state.refunds.length, 0)
+  assert.equal(openOrder.db.state.refunds.length, 0)
+})
+
+test('configured cancellation grace is used at its exact direct-order boundary', async () => {
+  const s = setup({
+    publishMode: 'direct',
+    assignedAt: new Date('2026-09-28T03:40:00Z')
+  })
+  s.context.getSystemSettings = async () => ({
+    payment: { mode: 'mock' },
+    settlement: { staffDirectAcceptedCancelMinutes: 20 }
+  })
+  s.rebuild()
+  const quote = await s.service.getStaffCancellationQuote('staff', { orderId: 'o' })
+  assert.equal(quote.freeCancelMinutes, 20)
+  assert.equal(quote.canCancel, true)
+  s.setClock('2026-09-28T04:00:00.001Z')
+  assert.equal((await s.service.getStaffCancellationQuote('staff', { orderId: 'o' })).canCancel, false)
+})
+
+test('zero grace sends open-order cancellations to review even at the exact assignment instant', async () => {
+  const s = setup({ assignedAt: new Date('2026-09-28T04:00:00Z') })
+  s.context.getSystemSettings = async () => ({
+    payment: { mode: 'mock' },
+    settlement: { staffAcceptedCancelMinutes: 0 }
+  })
+  s.rebuild()
+  const quote = await s.service.getStaffCancellationQuote('staff', { orderId: 'o' })
+  assert.equal(quote.isFree, false)
+  assert.equal(quote.amountPendingReview, true)
+})
+
+test('cancellation quote fails closed when the configured policy cannot be loaded', async () => {
+  const s = setup()
+  s.context.getSystemSettings = async () => { throw new Error('settings unavailable') }
+  s.rebuild()
+  await assert.rejects(
+    s.service.getStaffCancellationQuote('staff', { orderId: 'o' }),
+    /取消规则暂不可用/
+  )
+})
+
 test('direct staff cancellation rechecks the latest partial compensation before reservation', async () => {
   const s = setup({ publishMode: 'direct' })
   enableRefundSettlement(s)

@@ -726,6 +726,9 @@
           <view class="field-item"><text class="label">宠托师单次最低提现金额</text><input class="input" type="digit" value="{{settings.settlement.minWithdrawAmount}}" data-field="minWithdrawAmount" bindinput="settlementInput" placeholder="例如 10.00" /></view>
           <view class="notice">宠托师申请提现时，提现金额低于该值会被拦截，金额最多两位小数。</view>
           <view class="field-item"><text class="label">提现手续费比例</text><input class="input" type="digit" value="{{settings.settlement.withdrawFeeRate}}" data-field="withdrawFeeRate" bindinput="settlementInput" placeholder="例如 0.00 表示不收手续费" /></view>
+          <view class="field-item"><text class="label">普通订单免责取消时限（分钟）</text><input class="input" type="number" value="{{settings.settlement.staffAcceptedCancelMinutes}}" data-field="staffAcceptedCancelMinutes" bindinput="settlementInput" placeholder="默认 10，范围 0-1440" /></view>
+          <view class="field-item"><text class="label">指定订单免责取消时限（分钟）</text><input class="input" type="number" value="{{settings.settlement.staffDirectAcceptedCancelMinutes}}" data-field="staffDirectAcceptedCancelMinutes" bindinput="settlementInput" placeholder="默认 10，范围 0-1440" /></view>
+          <view class="notice">普通订单超过时限取消会进入保证金审核。指定订单超过时限需联系平台处理；指定订单距服务开始不足或等于 30 分钟仍不可自行取消。设为 0 表示取消立即进入审核或指定订单不可自行取消。</view>
           <view class="compact-toggle-row"><view class="compact-toggle-main"><view class="strong">启用离线补传</view><view class="muted">弱网轨迹和打卡可本地排队后补传。</view></view><switch checked="{{settings.reliability.enableOfflineQueue}}" bindchange="toggleOfflineQueue" /></view>
           <view class="field-item"><text class="label">轨迹批量大小</text><input class="input" type="number" value="{{settings.reliability.maxTrackBatchSize}}" data-field="maxTrackBatchSize" bindinput="reliabilityInput" /></view>
           <view class="field-item"><text class="label">最大重试次数</text><input class="input" type="number" value="{{settings.reliability.maxRetryTimes}}" data-field="maxRetryTimes" bindinput="reliabilityInput" /></view>

@@ -480,7 +480,7 @@ test('admin can save and public can read system settings', async () => {
     enableTestAddressMode: true,
     enablePetBreedAi: false,
     payment: { enabled: true, mode: 'mock', mchId: 'mch_1', refundEnabled: true },
-    settlement: { staffCommissionRate: 0.75, settlementDelayDays: 2, minWithdrawAmount: 20 },
+    settlement: { staffCommissionRate: 0.75, settlementDelayDays: 2, minWithdrawAmount: 20, staffAcceptedCancelMinutes: 45, staffDirectAcceptedCancelMinutes: 90 },
     subscription: { enabled: true, templates: { orderPaid: 'tpl_paid', orderAssigned: 'tpl_assigned', orderAccepted: 'tpl_accepted', serviceStart: 'tpl_start', serviceFinish: 'tpl_finish', remoteUnlock: 'tpl_unlock', refundResult: 'tpl_refund', orderCancelled: 'tpl_cancelled', staffCancellation: 'tpl_staff_cancelled' } },
     reliability: { enableOfflineQueue: true, maxTrackBatchSize: 60, maxRetryTimes: 6 },
     homeHeroCarousel: {
@@ -513,6 +513,8 @@ test('admin can save and public can read system settings', async () => {
   assert.equal(saved.data.payment.mode, 'mock')
   assert.equal(saved.data.payment.mchId, 'mch_1')
   assert.equal(saved.data.settlement.staffCommissionRate, 0.75)
+  assert.equal(saved.data.settlement.staffAcceptedCancelMinutes, 45)
+  assert.equal(saved.data.settlement.staffDirectAcceptedCancelMinutes, 90)
   assert.equal(saved.data.subscription.enabled, true)
   assert.equal(saved.data.subscription.templates.orderPaid, 'tpl_paid')
   assert.equal(saved.data.subscription.templates.remoteUnlock, 'tpl_unlock')
@@ -529,6 +531,13 @@ test('admin can save and public can read system settings', async () => {
   assert.equal(fetched.ok, true)
   assert.equal(fetched.data.enableTestAddressMode, true)
   assert.equal(fetched.data.enablePetBreedAi, false)
+  assert.equal(fetched.data.settlement.staffAcceptedCancelMinutes, 45)
+  assert.equal(fetched.data.settlement.staffDirectAcceptedCancelMinutes, 90)
+  const emptyGrace = await adminFn.main({ module: 'admin', action: 'saveSystemSettings', data: {
+    settlement: { staffAcceptedCancelMinutes: '' }
+  } })
+  assert.equal(emptyGrace.ok, true)
+  assert.equal(emptyGrace.data.settlement.staffAcceptedCancelMinutes, 10)
   assert.equal(fetched.data.payment.refundEnabled, true)
   assert.equal(fetched.data.settlement.minWithdrawAmount, 20)
   assert.equal(fetched.data.subscription.templates.refundResult, 'tpl_refund')

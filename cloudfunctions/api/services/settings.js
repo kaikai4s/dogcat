@@ -244,6 +244,10 @@ module.exports = function createService({
     const reliability = value.reliability || {}
     const includeSecrets = options.includeSecrets === true
     const existingSettings = options.existingSettings || options.previousValue || {}
+    const staffCancelMinutesInput = settlement.staffAcceptedCancelMinutes ?? existingSettings.settlement?.staffAcceptedCancelMinutes
+    const staffDirectCancelMinutesInput = settlement.staffDirectAcceptedCancelMinutes ?? existingSettings.settlement?.staffDirectAcceptedCancelMinutes
+    const rawStaffCancelMinutes = Number(staffCancelMinutesInput === '' || staffCancelMinutesInput == null ? 10 : staffCancelMinutesInput)
+    const rawStaffDirectCancelMinutes = Number(staffDirectCancelMinutesInput === '' || staffDirectCancelMinutesInput == null ? 10 : staffDirectCancelMinutesInput)
     const rawQwenApiKey = value.qwenApiKeyInput !== undefined ? value.qwenApiKeyInput : value.qwenApiKey
     const qwenApiKey = (rawQwenApiKey !== undefined ? safeText(rawQwenApiKey).trim() : '') || safeText(existingSettings.qwenApiKey).trim()
     const qwenApiKeyConfigured = maskConfigured(qwenApiKey || process.env.DASHSCOPE_API_KEY || process.env.QWEN_API_KEY)
@@ -295,7 +299,13 @@ module.exports = function createService({
         staffCommissionRate: Math.min(Math.max(Number(settlement.staffCommissionRate ?? 0.7), 0), 1),
         settlementDelayDays: Math.max(Math.round(Number(settlement.settlementDelayDays ?? 1)), 0),
         minWithdrawAmount: Math.round(Math.max(Number(settlement.minWithdrawAmount ?? 10), 0) * 100) / 100,
-        withdrawFeeRate: Math.min(Math.max(Number(settlement.withdrawFeeRate || 0), 0), 1)
+        withdrawFeeRate: Math.min(Math.max(Number(settlement.withdrawFeeRate || 0), 0), 1),
+        staffAcceptedCancelMinutes: Number.isFinite(rawStaffCancelMinutes)
+          ? Math.max(0, Math.min(1440, Math.round(rawStaffCancelMinutes)))
+          : 10,
+        staffDirectAcceptedCancelMinutes: Number.isFinite(rawStaffDirectCancelMinutes)
+          ? Math.max(0, Math.min(1440, Math.round(rawStaffDirectCancelMinutes)))
+          : 10
       },
       subscription: {
         enabled: subscription.enabled === true,

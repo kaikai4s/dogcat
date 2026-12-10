@@ -791,6 +791,15 @@ button.refresh-btn::after {
   margin-top: 24rpx;
 }
 
+.direct-order-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.reject-direct-btn {
+  color: #b91c1c;
+  background: #fef2f2;
+}
+
 .ghost-btn {
   height: 72rpx;
   border-radius: 22rpx;

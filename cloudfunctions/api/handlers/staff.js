@@ -52,6 +52,7 @@ module.exports = function createHandler(context) {
     getOrderTimeRanges,
     getStaffCancellationQuote,
     cancelStaffAcceptedOrder,
+    rejectDirectOrder,
     getStaffProfileByOpenid,
     getSupplyReimbursementQualification,
     getSystemSettings,
@@ -1943,6 +1944,9 @@ module.exports = function createHandler(context) {
     }
     if (action === 'cancelStaffAcceptedOrder') {
       return cancelStaffAcceptedOrder(openid, data)
+    }
+    if (action === 'rejectDirectOrder') {
+      return rejectDirectOrder(openid, data)
     }
     if (action === 'getDepositStatus') {
       await getUser(openid)

@@ -1191,10 +1191,12 @@ Page({
 
         const isDirect = quote.publishMode === 'direct'
         const title = isDirect ? '确认取消指定订单？' : '确认取消接单？'
+        const freeMinutes = Math.max(0, Number(quote.freeCancelMinutes ?? 10))
+        const freeWindowText = freeMinutes === 60 ? '1小时' : `${freeMinutes}分钟`
         const content = isDirect
-          ? '这是客户指定预约您的订单。您享有接单1小时内免责取消容错时间，取消后订单将关闭并全额退款给客户，不会进入公共抢单池。\n\n确认取消该订单吗？'
+          ? `这是客户指定预约您的订单。接单${freeWindowText}内可免责取消；取消后订单将关闭并按可退金额原路退款，不会进入公共抢单池。\n\n确认取消该订单吗？`
           : (quote.amountPendingReview
-            ? '接单已超过10分钟，取消后订单将返回接单大厅供其他宠托师接单，您将无法再次抢该订单，且可能扣除保证金（需平台审核）。\n\n确认取消接单吗？'
+            ? `${freeMinutes > 0 ? `接单已超过${freeMinutes}分钟` : '该订单取消'}，取消后订单将返回接单大厅供其他宠托师接单，您将无法再次抢该订单，且可能扣除保证金（需平台审核）。\n\n确认取消接单吗？`
             : '取消后订单将返回接单大厅供其他宠托师接单，您将无法再次抢该订单。\n\n确认取消接单吗？')
 
         wx.showModal({

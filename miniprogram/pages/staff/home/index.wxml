@@ -121,9 +121,10 @@
         <view class="chip blue"><text class="remix-icon ri-navigation-line"></text>{{item.distanceText || '未定位'}}</view>
       </view>
 
-      <view class="order-actions">
+      <view class="order-actions direct-order-actions">
         <button class="ghost-btn" data-id="{{item._id}}" bindtap="detail">详情</button>
         <button class="primary-btn" data-id="{{item._id}}" bindtap="accept">接单</button>
+        <button class="ghost-btn reject-direct-btn" data-id="{{item._id}}" loading="{{rejectingOrderId === item._id}}" disabled="{{rejectingOrderId}}" bindtap="rejectDirect">婉拒预约</button>
         <button class="ghost-btn nav-btn" data-approximate="{{item.locationIsApproximate}}" data-latitude="{{item.addressLatitude}}" data-longitude="{{item.addressLongitude}}" data-name="{{item.serviceAddress}}" data-address="{{item.addressDetail}} {{item.doorplate}}" bindtap="openNavigation">
           <text class="remix-icon ri-map-pin-line"></text>{{item.locationIsApproximate ? '区域导航' : '导航'}}
         </button>

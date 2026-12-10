@@ -155,7 +155,8 @@ Page({
     acceptRiskAgreed: false,
     pendingAcceptOrderId: '',
     acceptingRiskOrder: false,
-    acceptingOrderId: ''
+    acceptingOrderId: '',
+    rejectingOrderId: ''
   },
 
   onLoad(query = {}) {
@@ -583,6 +584,43 @@ Page({
     if (!orderId) return
     if (this._isAccepting || this.data.acceptingOrderId) return
     this.prepareAcceptOrder(orderId)
+  },
+
+  rejectDirect(e) {
+    const orderId = e.currentTarget.dataset.id
+    if (!orderId || this.data.rejectingOrderId) return
+    const order = (this.data.directOrders || []).find(item => item._id === orderId)
+    if (!order) return
+    const zeroPay = Number(order.payAmount) === 0
+    wx.showModal({
+      title: '婉拒指定预约？',
+      content: zeroPay
+        ? '婉拒后订单将关闭，使用的优惠券会按有效期退回客户。确认婉拒吗？'
+        : '婉拒后订单将关闭，并按可退金额原路退款给客户。确认婉拒吗？',
+      confirmText: '确认婉拒',
+      confirmColor: '#dc2626',
+      cancelText: '继续考虑',
+      success: result => {
+        if (!result.confirm || this.data.rejectingOrderId) return
+        this.setData({ rejectingOrderId: orderId })
+        showLoading({ title: '正在婉拒预约...', mask: true })
+        const requestId = `direct_reject_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+        callFunction('staff', 'rejectDirectOrder', { orderId, requestId })
+          .then(() => {
+            hideLoading()
+            this.setData({
+              rejectingOrderId: '',
+              directOrders: (this.data.directOrders || []).filter(item => item._id !== orderId)
+            })
+            wx.showToast({ title: zeroPay ? '已婉拒，优惠券已退回' : '已婉拒，退款处理中', icon: 'success' })
+          })
+          .catch(error => {
+            hideLoading()
+            this.setData({ rejectingOrderId: '' })
+            showError(error)
+          })
+      }
+    })
   },
 
   prepareAcceptOrder(orderId) {
